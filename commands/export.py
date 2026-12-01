@@ -57,6 +57,141 @@ SCHEDULE_LINK_TIMEOUT_MS = 10000
 # ダウンロード一時置き場（data/ 直下に落として既存CSVを踏むのを防ぐ）
 DOWNLOAD_SUBDIR = ".download"
 
+# =============================================================================
+# 直接の POST（2026-12-01）
+#   ログインの後、画面の「CSV出力」と同じ form を 1 回 POST して CSV を受け取る。
+#   tokenValue は無い。うまくいかなければ今までの画面の操作に戻る。
+#   設計: CareFlow02 docs/plans/kaipoke-export-direct-design-2026-12-01.md
+# =============================================================================
+EXPORT_CSV_URL = "https://r.kaipoke.biz/bizhnc/visitingScheduleExport/exportCsv/"
+# KAIPOKE_EXPORT_DIRECT=0 で直接の POST を使わない（既定は使う）
+EXPORT_DIRECT_ENV = "KAIPOKE_EXPORT_DIRECT"
+EXPORT_DIRECT_TIMEOUT_MS = 30000
+# 令和（カイポケの dateEraKing の値）
+REIWA_ERA_CODE = "5"
+DIVISION_CODES = {"plan": "01", "actual": "02"}
+# 担当職員情報：月間スケジュールから取得（画面の既定と同じ）
+ASSIGNED_STAFF_FROM_MONTHLY = "01"
+# 見出しの行に必ずある列・実績だけにある列
+CSV_REQUIRED_HEADERS = ("職員名１", "利用者", "開始時間")
+CSV_ACTUAL_ONLY_HEADER = "記録Ⅱ開始時間"
+
+
+def direct_export_enabled() -> bool:
+    """環境変数 KAIPOKE_EXPORT_DIRECT が "0" / "false" / "no" / "off" なら使わない。"""
+    import os
+
+    value = os.environ.get(EXPORT_DIRECT_ENV, "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def build_export_form(month: str, division: str) -> dict:
+    """画面の「CSV出力」と同じ値の form を返す（純粋関数・単体テスト対象）。"""
+    validate_division(division)
+    year, month_num = parse_month(month)
+    return {
+        "dateEraKing": REIWA_ERA_CODE,
+        "dateYearKing": str(to_reiwa(year)),
+        "dateMonthKing": str(month_num),
+        "dateDayKing": "1",
+        "dateSelect": f"{year:04d}/{month_num:02d}/01",
+        "planAchievementsDivision": DIVISION_CODES[division],
+        "assignedStaffInformation": ASSIGNED_STAFF_FROM_MONTHLY,
+    }
+
+
+def validate_export_response(
+    status: int,
+    headers: dict,
+    body: bytes,
+    month: str,
+    division: str,
+) -> str | None:
+    """直接の POST の返りを確かめる（純粋関数・単体テスト対象）。
+
+    Returns:
+        None: 使ってよい
+        str: 使えない理由（画面の操作に戻る）
+    """
+    from urllib.parse import unquote
+
+    validate_division(division)
+    if status != 200:
+        return f"status={status}"
+
+    lower = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+    disposition = unquote(lower.get("content-disposition", ""))
+    year, month_num = parse_month(month)
+    want_suffix = f"_{year:04d}{month_num:02d}.csv"
+    if want_suffix not in disposition:
+        return "ファイル名の年月が合わない"
+
+    if not body:
+        return "本文が空"
+    try:
+        text = body.decode("cp932")
+    except UnicodeDecodeError:
+        return "Shift_JIS で読めない"
+    head = text.lstrip()[:200].lower()
+    if head.startswith("<") or "<html" in head:
+        return "HTML が返った"
+
+    first_line = text.split("\n", 1)[0].rstrip("\r")
+    missing = [h for h in CSV_REQUIRED_HEADERS if h not in first_line]
+    if missing:
+        return "見出しに無い列: " + ",".join(missing)
+
+    has_actual = CSV_ACTUAL_ONLY_HEADER in first_line
+    if division == "actual" and not has_actual:
+        return "実績の見出しでない（予定の CSV のおそれ）"
+    if division == "plan" and has_actual:
+        return "予定の見出しでない（実績の CSV のおそれ）"
+    return None
+
+
+def try_direct_export(context, month: str, division: str, out_file: Path) -> tuple[bool, str | None]:
+    """ログイン済みの context で直接 POST し、確かめてから out_file に書く。
+
+    Returns:
+        (True, None): 書いた
+        (False, 理由): 書いていない（画面の操作に戻る）
+    """
+    import time
+
+    started = time.monotonic()
+    try:
+        form = build_export_form(month, division)
+        response = context.request.post(
+            EXPORT_CSV_URL,
+            form=form,
+            timeout=EXPORT_DIRECT_TIMEOUT_MS,
+            max_redirects=0,
+        )
+        status = response.status
+        headers = response.headers
+        body = response.body()
+    except Exception as e:  # 送る値の組み立て・通信の失敗は画面の操作に戻る
+        return False, f"通信の失敗: {type(e).__name__}"
+
+    reason = validate_export_response(status, headers, body, month, division)
+    if reason is not None:
+        return False, reason
+
+    tmp = out_file.with_name(out_file.name + ".direct.tmp")
+    try:
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(body)
+        tmp.replace(out_file)
+    except Exception as e:  # 書き込めなければ画面の操作に戻る
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False, f"書き込みの失敗: {type(e).__name__}"
+    elapsed = time.monotonic() - started
+    print(f"CSV出力（直接）完了 division={division} bytes={len(body)} {elapsed:.1f}s path={out_file}")
+    return True, None
+
 
 def _save_artifacts_quietly(page, name: str) -> None:
     """スクショ保存は失敗しても本処理を止めない"""
@@ -331,6 +466,35 @@ def click_csv_export_button(page, download_dir: Path, timeout: int = 30000) -> P
         return None
 
 
+def _upload_to_drive_if_asked(
+    result: dict,
+    out_file: Path,
+    month: str,
+    division: str,
+    upload_to_drive: bool,
+    drive_folder_id: str | None,
+) -> None:
+    """頼まれていれば Google Drive に上げる（画面の操作でも直接でも同じ）。"""
+    if not (upload_to_drive and drive_folder_id):
+        return
+    print(f"\nGoogle Driveにアップロード中...")
+    try:
+        from lib.google_drive import upload_to_drive as drive_upload
+        drive_name = drive_filename(month, division)
+        file_id = drive_upload(
+            str(out_file),
+            drive_folder_id,
+            filename=drive_name
+        )
+        if file_id:
+            result["drive_file_id"] = file_id
+            print(f"Driveアップロード完了: {drive_name}")
+        else:
+            print("Driveアップロードに失敗しました")
+    except Exception as e:
+        print(f"Driveアップロードエラー: {e}")
+
+
 def run_export(
     month: str = "2026-04",
     out_path: str = None,
@@ -377,6 +541,21 @@ def run_export(
         try:
             # ログイン → レセプト → 訪問看護（検証・リトライ付き）
             setup_yoriyori_page(page, context)
+
+            # まず直接の POST（画面の「CSV出力」と同じ form）。だめなら下の画面の操作へ
+            result["export_mode"] = "ui"
+            if direct_export_enabled():
+                ok, reason = try_direct_export(context, month, division, out_file)
+                if ok:
+                    result["success"] = True
+                    result["export_mode"] = "direct"
+                    _upload_to_drive_if_asked(
+                        result, out_file, month, division, upload_to_drive, drive_folder_id
+                    )
+                    print(f"\n=== Block 2: 完了（直接） ===")
+                    return result
+                result["direct_fallback_reason"] = reason
+                print(f"直接の CSV 出力は使えませんでした（{reason}）。画面の操作で出力します")
 
             # 出力対象選択画面に遷移（上部ナビゲーションの各種情報出力▼→出力対象選択）
             goto_export_page(page)
@@ -434,24 +613,9 @@ def run_export(
                 result["success"] = True
                 print(f"CSV出力完了 division={division} path={out_file}")
 
-                # Google Driveにアップロード
-                if upload_to_drive and drive_folder_id:
-                    print(f"\nGoogle Driveにアップロード中...")
-                    try:
-                        from lib.google_drive import upload_to_drive as drive_upload
-                        drive_name = drive_filename(month, division)
-                        file_id = drive_upload(
-                            str(out_file),
-                            drive_folder_id,
-                            filename=drive_name
-                        )
-                        if file_id:
-                            result["drive_file_id"] = file_id
-                            print(f"Driveアップロード完了: {drive_name}")
-                        else:
-                            print("Driveアップロードに失敗しました")
-                    except Exception as e:
-                        print(f"Driveアップロードエラー: {e}")
+                _upload_to_drive_if_asked(
+                    result, out_file, month, division, upload_to_drive, drive_folder_id
+                )
             else:
                 print("CSV出力に失敗しました")
                 save_artifacts(page, Path("artifacts"), "export_error")
