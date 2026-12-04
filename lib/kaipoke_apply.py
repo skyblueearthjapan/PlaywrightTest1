@@ -707,6 +707,18 @@ def move(job, ym, uid, user, c, dry_run):
     new = (int(c.date_to), _hhmm(c.start_time_to), _hhmm(c.end_time_to), c.staff1_to)
     D = lambda *a: _detail(user, c, *a)  # noqa: E731
     if aa._needs_add_first(c.date_from, c.start_time_from, c.date_to, c.start_time_to):
+        if not dry_run:
+            # 足す前に、元の行を窓で確かめる（削除の確認の段まで・書き込みなし）。2 名訪問・固定の様式などが
+            # 足した後に分かると、新旧 2 行が残るため（段階 4 の再レビューの指摘・12/5）。試しでは削除の
+            # 試しが同じ確かめをするので省く
+            p, sig = _step(job, lambda t: delete_op(t, ym, uid, *old, True))
+            if sig == "unsupported":
+                return D("failed", "add_failed_nothing_deleted", p["message"]), sig
+            # 元の行が無いだけなら、今までどおり先へ（すでに反映済みかを足す段で見分ける）。
+            # 2 行以上に当たる・窓が開けないなどは、足す前に止める（何も書いていない）
+            missing = p.get("reason") == "entry_not_found" and p.get("why") != "ambiguous_entry"
+            if p["o"] != "done" and not missing:
+                return D("failed", "add_failed_nothing_deleted", p.get("message", "")), sig
         a, sig = _step(job, lambda t: add_op(t, ym, uid, *new, c.service_type, dry_run))
         if a["o"] == "unknown":
             return D("error", "add_may_have_registered", f"{a['message']}（{UNKNOWN_ADVICE}）"), sig

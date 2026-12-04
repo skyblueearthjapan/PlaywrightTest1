@@ -641,8 +641,8 @@ def dc_corr(**kw):
 
 def dc_routes(**over):
     r = add_routes(after=AFTER_ADD, new_json=ej(staff1="201", day="6", est=("02", "01", "01")))
-    r[SEARCH] = [BEFORE, AFTER_ADD]
-    r[EDIT] = r[EDIT] + [ej()]
+    r[SEARCH] = [BEFORE, BEFORE, AFTER_ADD]  # はじめの BEFORE は足す前の確かめ
+    r[EDIT] = [ej()] + r[EDIT] + [ej()]  # はじめの ej() は、足す前の元の行の確かめ（書き込みなし）
     r.update({REL: {"result": 0}, CHK: {"result": False, "msg": []}, DELL: AFTER_DEL})
     r.update(over)
     return r
@@ -673,16 +673,24 @@ def test_date_change_add_unknown_does_not_delete(tmp_path):
 
 
 def test_date_change_delete_failed_after_add_is_duplicate(tmp_path):
+    # 足す前の確かめで削除が断られる → 何も足さない
     kpk = FakeKaipoke(dc_routes(**{CHK: {"result": True, "msg": ["x"]}}))
+    res, _, _ = run(tmp_path, kpk, [dc_corr()])
+    assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("failed", "add_failed_nothing_deleted")
+    assert REGIS not in paths(kpk) and DELL not in paths(kpk)
+    # 確かめは通ったが、足した後の削除で断られる → 新旧 2 行（人が見る）
+    kpk = FakeKaipoke(dc_routes(**{CHK: [{"result": False, "msg": []}, {"result": True, "msg": ["x"]}]}))
     res, _, _ = run(tmp_path, kpk, [dc_corr()])
     assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("failed", "old_row_remains_duplicate")
     assert DELL not in paths(kpk)
     two_old = page_html([plan_row("5001", 5, "09:00 ～ 09:35"), plan_row("5009", 5, "09:00 ～ 09:35"),
                          plan_row("5100", 6, "09:00 ～ 09:35")], token="c" * 40)
-    kpk = FakeKaipoke(dc_routes(**{SEARCH: [page_html([plan_row("5001", 5, "09:00 ～ 09:35"),
-                                                       plan_row("5009", 5, "09:00 ～ 09:35")]), two_old]}))
+    # 元の行が 2 行に当たる → 足す前の確かめで止める（何も書かない）
+    two = page_html([plan_row("5001", 5, "09:00 ～ 09:35"), plan_row("5009", 5, "09:00 ～ 09:35")])
+    kpk = FakeKaipoke(dc_routes(**{SEARCH: [two, two, two_old]}))
     res, _, _ = run(tmp_path, kpk, [dc_corr()])
-    assert res["details"][0]["reason"] == "old_row_remains_ambiguous"
+    assert res["details"][0]["reason"] == "add_failed_nothing_deleted"
+    assert REGIS not in paths(kpk) and DELL not in paths(kpk)
 
 
 def test_date_change_delete_unknown_is_error(tmp_path):
@@ -692,10 +700,10 @@ def test_date_change_delete_unknown_is_error(tmp_path):
 
 
 def test_date_change_already_applied(tmp_path):
-    kpk = FakeKaipoke(dc_routes(**{SEARCH: [AFTER_DEL, AFTER_DEL]}))
+    kpk = FakeKaipoke(dc_routes(**{SEARCH: [AFTER_DEL, AFTER_DEL, AFTER_DEL]}))
     res, _, _ = run(tmp_path, kpk, [dc_corr()])
     assert (res["details"][0]["status"], res["details"][0]["message"]) == ("skipped", "already_applied")
-    kpk = FakeKaipoke(dc_routes(**{SEARCH: [AFTER_ADD, AFTER_ADD]}))  # 新旧とも残っている
+    kpk = FakeKaipoke(dc_routes(**{SEARCH: [AFTER_ADD, AFTER_ADD, AFTER_ADD]}))  # 新旧とも残っている
     res, _, _ = run(tmp_path, kpk, [dc_corr()])
     assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("failed", "old_row_remains_duplicate")
     assert REGIS not in paths(kpk) and DELL not in paths(kpk)
@@ -843,3 +851,14 @@ def test_api_apply_route_dispatches_through_engine(tmp_path, monkeypatch):
     assert not api_server.current_task["running"]
     assert len(got) == 1 and got[0]["correction_sheet"] == "data/correction_sheet.json" and got[0]["dry_run"] is True
     assert got[0]["headless"] is True and got[0]["progress_callback"] is not None
+
+
+
+def test_date_change_old_row_two_person_found_before_add_reroutes_to_rpa(tmp_path):
+    """再レビューの指摘（12/5）：元の行が窓を開いて 2 名訪問と分かったら、足す前に RPA へ回す（新旧 2 行を残さない）"""
+    r = dc_routes()
+    r[EDIT] = [ej(two_person=True)] + r[EDIT][1:]
+    kpk = FakeKaipoke(r)
+    res, _, rpa = run(tmp_path, kpk, [dc_corr()])
+    assert REGIS not in paths(kpk) and DELL not in paths(kpk)
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: two_person_row")
