@@ -1,0 +1,511 @@
+# -*- coding: utf-8 -*-
+"""カイポケの接続（ログインを保つ部品）と、読み取りの振り分け（段階 2）。
+
+設計: CareFlow02 docs/plans/kaipoke-rpa-full-replacement-design-2026-12-02.md（§3・§7・§9 の段階 2）
+      CareFlow02 docs/plans/kaipoke-http-connector-design-2026-12-02.md（§3-1・§4-2・§4-3・§4-6）
+試しの道具: tools/http_probe.py（12/4 夜の T1 で、ログイン・合図・CSV の直接の取得を確かめた）
+
+- ブラウザ（Playwright の sync）は、作ったスレッドの外から使えない。そこで、ブラウザを持つ専用の
+  スレッドを 1 本にし、ジョブ・合図・ログインし直しはすべて「仕事の列」に入れて 1 つずつ動かす。
+  合図はジョブの 1 件と 1 件の間にしか入らない。ログインし直しも、ジョブの始めか読み取りの間だけ。
+- api_server.py の current_task（一度に 1 本）はそのまま使う。この部品はその内側で動く。
+- 送信は context.request（ブラウザと Cookie を共有。Imperva・AWS ALB の Cookie のため）。
+  イベントの週の読み取りだけは、今の RPA と同じ画面の操作（commands/individual_tasks.read_week_tasks）。
+- この段階では読み取りだけ（CSV・イベント）。書き込みの送り先は呼ばない。
+- ログイン情報は、今の RPA と同じく環境変数（apply_request_credentials が頼むたびに置く）から
+  lib.common.login が読む。この部品は値を持たず、記録にも出さない。アカウントが変わったかは
+  法人 ID・ユーザー ID のハッシュで見分ける。
+- 旗（engine.export・engine.events_read）は config/engine.json に置く（/api/config で動いたまま変えられる）。
+  既定は "rpa"（今のまま）。"rpa" の間は、この部品のスレッドもブラウザも作らない。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as _dt
+import hashlib
+import json
+import os
+import queue
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ENGINE_CONFIG_PATH = PROJECT_ROOT / "config" / "engine.json"
+
+BASE = "https://r.kaipoke.biz"
+HEARTBEAT_URL = BASE + "/kaipokebiz/servlet/ajaxservlet"
+STAFF_SCHEDULE_URL = BASE + "/bizhnc/staffSchedule/"
+
+HEARTBEAT_INTERVAL_SEC = 600      # 画面と同じ 10 分ごと（何もしないと 35〜65 分で切れる・合図ありで 70 分保てた）
+REQUEST_TIMEOUT_MS = 60000
+CALL_TIMEOUT_SEC = 600            # 1 件の仕事を待つ上限（ログイン 20〜26 秒＋読み取り）
+NIGHT_CLOSE_HOURS_JST = (23, 5)   # この間（23:00〜翌 5:00 JST）は、ジョブが無ければ閉じる
+JST = _dt.timezone(_dt.timedelta(hours=9))
+
+ENGINE_OPS = ("export", "events_read")
+ENGINE_VALUES = ("rpa", "http")
+DEFAULT_ENGINE = "rpa"
+
+
+# =============================================================================
+# 旗（engine.*）
+# =============================================================================
+
+def load_engine_config(path: Path | None = None) -> dict:
+    """旗を読む。ファイルが無い・読めない・知らない値は既定の "rpa"（今のまま）。"""
+    path = path or ENGINE_CONFIG_PATH
+    raw = {}
+    try:
+        if path.exists():
+            raw = json.loads(path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        raw = {}
+    if not isinstance(raw, dict):
+        raw = {}
+    return {op: (raw.get(op) if raw.get(op) in ENGINE_VALUES else DEFAULT_ENGINE) for op in ENGINE_OPS}
+
+
+def get_engine(op: str, path: Path | None = None) -> str:
+    return load_engine_config(path).get(op, DEFAULT_ENGINE)
+
+
+def save_engine_config(updates: dict, path: Path | None = None) -> dict:
+    """旗を変える。知らない操作・知らない値は ValueError（何も書かない）。"""
+    if not isinstance(updates, dict):
+        raise ValueError("engine は {操作: \"rpa\"|\"http\"} の形で送ってください")
+    for op, val in updates.items():
+        if op not in ENGINE_OPS:
+            raise ValueError(f"知らない操作: {op}（使えるもの: {', '.join(ENGINE_OPS)}）")
+        if val not in ENGINE_VALUES:
+            raise ValueError(f"{op} の値は rpa か http です")
+    path = path or ENGINE_CONFIG_PATH
+    cfg = load_engine_config(path)
+    cfg.update(updates)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    return cfg
+
+
+# =============================================================================
+# 見分け
+# =============================================================================
+
+class SessionLost(Exception):
+    """ログインの画面が返った（セッション切れ）"""
+
+
+class ConnectorError(Exception):
+    """接続の部品での失敗（reason は短い理由のコード。ログイン情報・患者様のお名前は入れない）"""
+
+    def __init__(self, reason: str, detail: str = ""):
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+def is_login_page(text: str, url: str = "") -> bool:
+    """ログインの画面か（tools/http_probe.is_login_page と同じ見分け）。
+
+    訪問看護の画面は隠し欄 #urlLogin に COM020102 の URL を持つので、その文字だけでは決めない。
+    """
+    u = (url or "").lower()
+    return "corporation_id" in (text or "") or "/biztop" in u or "/login/com020102" in u
+
+
+def account_fingerprint() -> str:
+    """今の環境変数の法人 ID・ユーザー ID のハッシュ（値そのものは持たない・出さない）。"""
+    corp = os.environ.get("KAIPOKE_CORP_ID", "").strip()
+    user = os.environ.get("KAIPOKE_USER_ID", "").strip()
+    return hashlib.sha256(f"{corp}\x00{user}".encode("utf-8")).hexdigest()[:16]
+
+
+def in_night_close(now: _dt.datetime) -> bool:
+    start, end = NIGHT_CLOSE_HOURS_JST
+    h = now.astimezone(JST).hour
+    return h >= start or h < end
+
+
+def _iso(ts):
+    return _dt.datetime.fromtimestamp(ts, tz=_dt.timezone.utc).isoformat() if ts else None
+
+
+# =============================================================================
+# 既定のブラウザとログイン（試験では作り物に替える）
+# =============================================================================
+
+class _PlaywrightBrowser:
+    """専用のスレッドの中でだけ作り・使い・閉じる"""
+
+    def __init__(self):
+        from playwright.sync_api import sync_playwright
+        self._pw = sync_playwright().start()
+        try:
+            self.browser = self._pw.firefox.launch(headless=True)
+            self.context = self.browser.new_context()
+            self.page = self.context.new_page()
+        except Exception:
+            self._pw.stop()
+            raise
+
+    def close(self):
+        for fn in (lambda: self.context.close(), lambda: self.browser.close(), lambda: self._pw.stop()):
+            with contextlib.suppress(Exception):
+                fn()
+
+
+def _default_login(page, context) -> None:
+    """今の RPA と同じ道（lib.common.setup_yoriyori_page：ログイン→レセプト→訪問看護）。"""
+    from lib.common import setup_yoriyori_page
+    setup_yoriyori_page(page, context)
+
+
+# =============================================================================
+# 接続
+# =============================================================================
+
+class KaipokeSession:
+    """ログインした context を 1 つ持ち、合図で保つ。使い方は call(fn) だけ（fn(self) を専用のスレッドで動かす）。"""
+
+    def __init__(self, *, browser_factory=_PlaywrightBrowser, login_fn=_default_login,
+                 clock=time.time, heartbeat_sec: int = HEARTBEAT_INTERVAL_SEC, log=print,
+                 night_close: bool = True):
+        self._browser_factory = browser_factory
+        self._login_fn = login_fn
+        self._clock = clock
+        self._heartbeat_sec = heartbeat_sec
+        self._log = log
+        self._night_close = night_close
+        self._q: queue.Queue = queue.Queue()
+        self._thread = None
+        self._start_lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._busy = False
+        # 専用のスレッドだけが触る
+        self._b = None
+        self._account = None
+        self.staff_schedule_url = ""
+        # 状態（/api/status に出す。秘密は入れない）
+        self._st = {"logged_in": False, "since": None, "last_ok": None, "last_heartbeat": None,
+                    "last_heartbeat_ok": None, "last_login_sec": None, "logins": 0, "relogins": 0,
+                    "heartbeat_failures": 0, "last_error": None, "closed_reason": None}
+
+    # ---- 外から ---------------------------------------------------------------
+
+    def status(self) -> dict:
+        with self._state_lock:
+            st = dict(self._st)
+            busy = self._busy
+        alive = bool(self._thread and self._thread.is_alive())
+        return {"started": alive, "busy": busy, "logged_in": st["logged_in"],
+                "since": _iso(st["since"]), "last_ok": _iso(st["last_ok"]),
+                "last_heartbeat": _iso(st["last_heartbeat"]), "last_heartbeat_ok": st["last_heartbeat_ok"],
+                "last_login_sec": st["last_login_sec"], "logins": st["logins"], "relogins": st["relogins"],
+                "heartbeat_failures": st["heartbeat_failures"], "last_error": st["last_error"],
+                "closed_reason": st["closed_reason"], "heartbeat_interval_sec": self._heartbeat_sec}
+
+    def call(self, fn, timeout: float = CALL_TIMEOUT_SEC):
+        """fn(self) を専用のスレッドで動かし、返りを返す（例外はそのまま投げ直す）。"""
+        self._ensure_thread()
+        done = threading.Event()
+        box = {}
+        self._q.put((fn, box, done))
+        if not done.wait(timeout):
+            raise ConnectorError("call_timeout", f"{timeout}s")
+        if "error" in box:
+            raise box["error"]
+        return box.get("value")
+
+    def shutdown(self, timeout: float = 30):
+        if self._thread and self._thread.is_alive():
+            self._q.put(None)
+            self._thread.join(timeout)
+
+    # ---- 専用のスレッド -------------------------------------------------------
+
+    def _ensure_thread(self):
+        with self._start_lock:
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._worker, name="kaipoke-session", daemon=True)
+                self._thread.start()
+
+    def _worker(self):
+        while True:
+            try:
+                item = self._q.get(timeout=self._wait_sec())
+            except queue.Empty:
+                self.tick()
+                continue
+            if item is None:
+                self._close("shutdown")
+                return
+            fn, box, done = item
+            with self._state_lock:
+                self._busy = True
+            try:
+                box["value"] = fn(self)
+            except BaseException as e:  # noqa: BLE001（呼んだ側へ渡す）
+                box["error"] = e
+            finally:
+                with self._state_lock:
+                    self._busy = False
+                done.set()
+            self.tick()
+
+    def _wait_sec(self) -> float:
+        if self._b is None:
+            return 60.0
+        last = self._st["last_heartbeat"] or self._st["last_ok"] or self._clock()
+        return max(1.0, min(60.0, last + self._heartbeat_sec - self._clock()))
+
+    def tick(self):
+        """仕事と仕事の間：夜は閉じる・期限が来ていれば合図を送る"""
+        if self._b is None:
+            return
+        if self._night_close and in_night_close(_dt.datetime.fromtimestamp(self._clock(), tz=_dt.timezone.utc)):
+            self._close("night")
+            return
+        last = self._st["last_heartbeat"] or self._st["last_ok"] or 0
+        if self._st["logged_in"] and self._clock() - last >= self._heartbeat_sec:
+            self.heartbeat()
+
+    def heartbeat(self) -> bool:
+        """POST /kaipokebiz/servlet/ajaxservlet function=session_heart_beat（返り {}・200）。
+
+        ログインの画面が返ったら、ここではログインし直さずに閉じる（次のジョブがその中でログインする）。
+        """
+        now = self._clock()
+        try:
+            resp = self._b.context.request.post(HEARTBEAT_URL, form={"function": "session_heart_beat"},
+                                                headers={"X-Requested-With": "XMLHttpRequest",
+                                                         "Referer": BASE + "/bizhnc/monthlyShiftsList/"},
+                                                timeout=REQUEST_TIMEOUT_MS)
+            status, text, url = resp.status, resp.text(), getattr(resp, "url", "")
+        except Exception as e:  # 通信の失敗は 1 回では閉じない（次の合図でまた試す）
+            self._set(last_heartbeat=now, last_heartbeat_ok=False,
+                      heartbeat_failures=self._st["heartbeat_failures"] + 1,
+                      last_error=f"heartbeat:{type(e).__name__}")
+            return False
+        if status == 200 and not is_login_page(text, url):
+            try:
+                json.loads(text or "{}")
+                self._set(last_heartbeat=now, last_heartbeat_ok=True)
+                return True
+            except ValueError:
+                pass
+        self._set(last_heartbeat=now, last_heartbeat_ok=False,
+                  heartbeat_failures=self._st["heartbeat_failures"] + 1, last_error=f"heartbeat:status={status}")
+        self._close("heartbeat_session_lost")
+        return False
+
+    # ---- ログイン ---------------------------------------------------------------
+
+    @property
+    def context(self):
+        return self._b.context
+
+    @property
+    def page(self):
+        return self._b.page
+
+    def ensure_login(self):
+        """ログインしていなければログインする。アカウントが変わっていれば捨ててログインし直す。"""
+        fp = account_fingerprint()
+        if self._b is not None and self._account != fp:
+            self._log("接続: アカウントが変わったので、セッションを捨ててログインし直します")
+            self._close("account_changed")
+        if self._b is not None and self._st["logged_in"]:
+            return
+        self._login(fp)
+
+    def relogin(self):
+        self._set(relogins=self._st["relogins"] + 1)
+        self._login(account_fingerprint())
+
+    def _login(self, fp: str):
+        if self._b is None:
+            self._b = self._browser_factory()
+        self._set(logged_in=False)
+        t0 = self._clock()
+        try:
+            self._login_fn(self._b.page, self._b.context)
+            url = self._b.page.url or ""
+            if "/bizhnc/" not in url:
+                raise ConnectorError("login_failed", urlsplit(url).path)
+        except Exception as e:
+            self._set(last_error=f"login:{getattr(e, 'reason', type(e).__name__)}")
+            self._close("login_failed")
+            raise
+        now = self._clock()
+        self._account = fp
+        if "/bizhnc/staffSchedule" in url:
+            self.staff_schedule_url = url
+        self._set(logged_in=True, since=now, last_ok=now, last_heartbeat=None, last_heartbeat_ok=None,
+                  last_login_sec=round(now - t0, 1), logins=self._st["logins"] + 1, closed_reason=None)
+        self._log(f"接続: ログインしました（{now - t0:.1f}s）")
+
+    def read(self, fn):
+        """読み取りを 1 回。ログインの画面が返ったら、1 回だけログインし直して送り直す。"""
+        self.ensure_login()
+        try:
+            value = fn(self)
+        except SessionLost:
+            self._log("接続: セッションが切れていたので、ログインし直して読み直します")
+            self.relogin()
+            try:
+                value = fn(self)
+            except SessionLost:
+                self._set(last_error="login_page_returned")
+                self._close("session_lost")
+                raise ConnectorError("login_page_returned") from None
+        self._set(last_ok=self._clock(), last_error=None)
+        return value
+
+    def _close(self, reason: str):
+        if self._b is not None:
+            with contextlib.suppress(Exception):
+                self._b.close()
+            self._log(f"接続: ブラウザを閉じました（{reason}）")
+        self._b = None
+        self._account = None
+        self._set(logged_in=False, closed_reason=reason)
+
+    def _set(self, **kw):
+        with self._state_lock:
+            self._st.update(kw)
+
+
+# =============================================================================
+# 読み取りの操作（段階 2）
+# =============================================================================
+
+_REDIRECT_STATUSES = ("status=301", "status=302", "status=303", "status=307")
+
+
+def export_csv_op(month: str, division: str, out_file: Path):
+    """CSV の直接の取得（commands.export.try_direct_export を接続のセッションで）。"""
+    def op(conn: KaipokeSession):
+        from commands.export import try_direct_export
+        ok, reason = try_direct_export(conn.context, month, division, out_file)
+        if ok:
+            return True
+        # HTML（ログインの画面）や転送が返ったらセッション切れとみなす（読み取りなので 1 回だけやり直す）
+        if reason and ("HTML" in reason or reason in _REDIRECT_STATUSES):
+            raise SessionLost("export")
+        raise ConnectorError("export_failed", reason or "")
+    return op
+
+
+def events_read_op(date_str: str):
+    """職員スケジュールの週を、接続の画面（page）で読む（今の RPA と同じ手順・読み取りだけ）。"""
+    def op(conn: KaipokeSession):
+        from commands.individual_tasks import read_week_tasks
+        page = conn.page
+        if is_login_page("", page.url or ""):
+            raise SessionLost("events")
+        if page.locator("#staffSelected").count() == 0:
+            page.goto(conn.staff_schedule_url or STAFF_SCHEDULE_URL, timeout=REQUEST_TIMEOUT_MS)
+            page.wait_for_load_state("domcontentloaded")
+            if is_login_page(page.content(), page.url or ""):
+                raise SessionLost("events")
+        try:
+            return read_week_tasks(page, date_str)
+        except Exception:
+            # 途中で切れて画面がログインに移ったときは、セッション切れとして扱う（1 回だけ読み直す）
+            try:
+                lost = is_login_page(page.content(), page.url or "")
+            except Exception:
+                lost = False
+            if lost:
+                raise SessionLost("events") from None
+            raise
+    return op
+
+
+# =============================================================================
+# 旗を見て振り分ける（api_server.py から呼ぶ）
+# =============================================================================
+
+def _reason(e: BaseException) -> str:
+    """失敗の理由（短いコード。例外の文はログイン情報を含みうるので出さない）"""
+    return getattr(e, "reason", None) or type(e).__name__
+
+
+def export_with_engine(rpa_export, *, month: str, out_path: str, headless: bool, division: str,
+                       log=print, engine: str | None = None, session=None) -> dict:
+    """engine.export が "http" なら接続のセッションで CSV を取る。だめなら同じジョブの中で RPA で取り直す。
+
+    "rpa"（既定）のときは rpa_export をそのまま呼ぶだけ（返りも今のまま）。
+    """
+    engine = engine or get_engine("export")
+    if engine != "http":
+        return rpa_export(month=month, out_path=out_path, headless=headless, division=division)
+    out_file = Path(out_path)
+    try:
+        sess = session or get_session()
+        sess.call(lambda conn: conn.read(export_csv_op(month, division, out_file)))
+        log(f"export: 接続のセッションで取得しました division={division}")
+        return {"success": True, "file_path": str(out_file), "drive_file_id": None, "division": division,
+                "export_mode": "direct", "engine": "http"}
+    except Exception as e:
+        reason = _reason(e)
+        if reason == "call_timeout":  # 接続の仕事がまだ動いているかもしれないので、RPA を重ねない
+            raise
+        log(f"export: 接続での取得に失敗しました（{reason}）。RPA で取り直します")
+    result = rpa_export(month=month, out_path=out_path, headless=headless, division=division)
+    result["engine"] = "rpa"
+    result["http_fallback_reason"] = reason
+    return result
+
+
+def events_with_engine(rpa_read, date_str: str, *, headless: bool, log=print, engine: str | None = None,
+                       session=None) -> dict:
+    """engine.events_read が "http" なら接続の画面で週を読む。だめなら同じジョブの中で RPA で読み直す。
+
+    "rpa"（既定）のときは rpa_read をそのまま呼ぶだけ（返りも今のまま）。
+    """
+    engine = engine or get_engine("events_read")
+    if engine != "http":
+        return rpa_read(date_str, headless=headless)
+    try:
+        sess = session or get_session()
+        result = sess.call(lambda conn: conn.read(events_read_op(date_str)))
+        result["engine"] = "http"
+        return result
+    except Exception as e:
+        reason = _reason(e)
+        if reason == "call_timeout":  # 接続の仕事がまだ動いているかもしれないので、RPA を重ねない
+            raise
+        log(f"individual-tasks: 接続での読み取りに失敗しました（{reason}）。RPA で読み直します")
+    result = rpa_read(date_str, headless=headless)
+    result["engine"] = "rpa"
+    result["http_fallback_reason"] = reason
+    return result
+
+
+# =============================================================================
+# プロセスに 1 つ
+# =============================================================================
+
+_session = None
+_session_lock = threading.Lock()
+
+
+def get_session(create: bool = True):
+    """接続はプロセスに 1 つ。create=False なら、まだ作っていなければ None（状態を見るだけのとき）。"""
+    global _session
+    with _session_lock:
+        if _session is None and create:
+            _session = KaipokeSession()
+        return _session
+
+
+def session_status() -> dict:
+    s = get_session(create=False)
+    if s is None:
+        return {"started": False, "logged_in": False}
+    return s.status()

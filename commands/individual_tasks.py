@@ -80,6 +80,60 @@ def _set_week(page, date_str: str) -> None:
         raise RuntimeError(f"週の切替に失敗: currentDate={after!r} (期待 {target!r})")
 
 
+def read_week_tasks(page, date_str: str) -> dict:
+    """訪問看護の画面に入った page で、date_str を含む週の個別業務を読む（読み取りだけ）。
+
+    run_individual_tasks と、接続の部品（lib/kaipoke_session.py）の両方が使う。
+    """
+    target = Date(*[int(x) for x in date_str.split("-")])
+
+    # 全職員表示 → 週切替 (submitDate はフォーム値を引き継ぐが、
+    # 切替後にも全職員表示を検証して事故を防ぐ)
+    _select_all_staff(page)
+    _set_week(page, date_str)
+    _select_all_staff(page)  # 再検証 (既に「－」なら no-op)
+
+    html = page.content()
+    dates = parse_header_dates(html)
+    if not (dates[0] <= target <= dates[-1]):
+        # 月跨ぎ週の防御 (2026-09-01 実測): 月初側の月コンテキストでは前月末日
+        # (例: 9月画面で 8/31) を起点にできず、表示週が 9/1〜 に丸められる。
+        # 翌日を起点に切替え直し、取得できた実際の週 (week_dates) を返す —
+        # 呼び出し側 (らく助) が week_dates で対象日を絞る。
+        from datetime import timedelta as _td
+        alt = target + _td(days=1)
+        print(f"表示週ズレ: {dates[0]}〜{dates[-1]} (指定 {date_str}) → {alt} で再試行")
+        _set_week(page, alt.isoformat())
+        _select_all_staff(page)
+        html = page.content()
+        dates = parse_header_dates(html)
+        if not (dates[0] <= alt <= dates[-1]):
+            raise RuntimeError(
+                f"指定日 {date_str} が表示週 {dates[0]}〜{dates[-1]} に含まれていません"
+                f" (翌日 {alt} での再試行も失敗)"
+            )
+
+    tasks = parse_individual_tasks(html)
+
+    # 0件時の防御: パーサ空振りと本当の0件を区別する
+    if not tasks and "btnIndividual" in html:
+        raise RuntimeError(
+            "btnIndividual が存在するのにパース結果が0件です (画面構造変更の疑い)"
+        )
+
+    staff_count = html.count('staff-id="')
+    print(f"個別業務 取得完了: {len(tasks)}件 (職員 {staff_count}行, "
+          f"週 {dates[0]}〜{dates[-1]})")
+    return {
+        "success": True,
+        "week_start": dates[0].isoformat(),
+        "week_end": dates[-1].isoformat(),
+        "week_dates": [d.isoformat() for d in dates],
+        "staff_count": staff_count,
+        "tasks": tasks,
+    }
+
+
 def run_individual_tasks(date_str: str, headless: bool = True) -> dict:
     """個別業務を取得する。
 
@@ -92,7 +146,7 @@ def run_individual_tasks(date_str: str, headless: bool = True) -> dict:
         tasks の形式は lib.individual_tasks_parser.parse_individual_tasks 参照。
     """
     # 早期バリデーション (Playwright 起動前)
-    target = Date(*[int(x) for x in date_str.split("-")])
+    Date(*[int(x) for x in date_str.split("-")])
 
     result: dict = {"success": False, "tasks": []}
 
@@ -103,51 +157,7 @@ def run_individual_tasks(date_str: str, headless: bool = True) -> dict:
             setup_yoriyori_page(page, context)
             page.wait_for_timeout(1000)
 
-            # 全職員表示 → 週切替 (submitDate はフォーム値を引き継ぐが、
-            # 切替後にも全職員表示を検証して事故を防ぐ)
-            _select_all_staff(page)
-            _set_week(page, date_str)
-            _select_all_staff(page)  # 再検証 (既に「－」なら no-op)
-
-            html = page.content()
-            dates = parse_header_dates(html)
-            if not (dates[0] <= target <= dates[-1]):
-                # 月跨ぎ週の防御 (2026-09-01 実測): 月初側の月コンテキストでは前月末日
-                # (例: 9月画面で 8/31) を起点にできず、表示週が 9/1〜 に丸められる。
-                # 翌日を起点に切替え直し、取得できた実際の週 (week_dates) を返す —
-                # 呼び出し側 (らく助) が week_dates で対象日を絞る。
-                from datetime import timedelta as _td
-                alt = target + _td(days=1)
-                print(f"表示週ズレ: {dates[0]}〜{dates[-1]} (指定 {date_str}) → {alt} で再試行")
-                _set_week(page, alt.isoformat())
-                _select_all_staff(page)
-                html = page.content()
-                dates = parse_header_dates(html)
-                if not (dates[0] <= alt <= dates[-1]):
-                    raise RuntimeError(
-                        f"指定日 {date_str} が表示週 {dates[0]}〜{dates[-1]} に含まれていません"
-                        f" (翌日 {alt} での再試行も失敗)"
-                    )
-
-            tasks = parse_individual_tasks(html)
-
-            # 0件時の防御: パーサ空振りと本当の0件を区別する
-            if not tasks and "btnIndividual" in html:
-                raise RuntimeError(
-                    "btnIndividual が存在するのにパース結果が0件です (画面構造変更の疑い)"
-                )
-
-            staff_count = html.count('staff-id="')
-            print(f"個別業務 取得完了: {len(tasks)}件 (職員 {staff_count}行, "
-                  f"週 {dates[0]}〜{dates[-1]})")
-            result = {
-                "success": True,
-                "week_start": dates[0].isoformat(),
-                "week_end": dates[-1].isoformat(),
-                "week_dates": [d.isoformat() for d in dates],
-                "staff_count": staff_count,
-                "tasks": tasks,
-            }
+            result = read_week_tasks(page, date_str)
         except Exception:
             save_artifacts(page, Path("artifacts"), "individual_tasks_error")
             raise

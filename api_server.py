@@ -62,6 +62,13 @@ from commands.export import (
 )
 from commands.auto_apply import run_auto_apply
 from commands.individual_tasks import run_individual_tasks
+from lib.kaipoke_session import (
+    events_with_engine,
+    export_with_engine,
+    load_engine_config,
+    save_engine_config,
+    session_status,
+)
 from lib.stop_signal import request_stop, clear_stop, is_stop_requested
 from lib.diff_engine import (
     compare_schedules,
@@ -375,6 +382,7 @@ def api_status():
             "job": dict(job_state),
             "stop_requested": is_stop_requested(),
             "timestamp": datetime.now().isoformat(),
+            "session": session_status(),
         })
 
 
@@ -532,11 +540,14 @@ def _run_export_core(data):
     # stale 判定用: run_export 呼び出し前の時刻を記録
     started_ts = time.time()
 
-    result = run_export(
+    # 旗 engine.export（既定 "rpa"＝今のまま run_export を呼ぶ）
+    result = export_with_engine(
+        run_export,
         month=month,
         out_path=out_path,
         headless=headless,
         division=division,
+        log=add_log,
     )
 
     result["division"] = division
@@ -863,7 +874,7 @@ def api_individual_tasks():
             def run_individual_tasks_async():
                 global current_task, individual_tasks_result_store
                 try:
-                    result = run_individual_tasks(date_str, headless=headless)
+                    result = events_with_engine(run_individual_tasks, date_str, headless=headless, log=add_log)
                     add_log(
                         f"individual-tasks 完了: {len(result.get('tasks', []))}件 "
                         f"(週 {result.get('week_start')}〜{result.get('week_end')})"
@@ -902,7 +913,7 @@ def api_individual_tasks():
             })
 
         # 同期モード: 従来どおり結果を直接返す (旧CareFlow互換)
-        result = run_individual_tasks(date_str, headless=headless)
+        result = events_with_engine(run_individual_tasks, date_str, headless=headless, log=add_log)
         add_log(
             f"individual-tasks 完了: {len(result.get('tasks', []))}件 "
             f"(週 {result.get('week_start')}〜{result.get('week_end')})"
@@ -1566,12 +1577,22 @@ def api_config():
         return jsonify({
             "success": True,
             "config": config,
+            "engine": load_engine_config(),
         })
 
     else:  # POST
         try:
             data = request.get_json() or {}
             config = load_drive_config()
+
+            # 旗 engine.*（"rpa" か "http"）。値が正しくなければ何も変えずに 400
+            engine = None
+            if "engine" in data:
+                try:
+                    engine = save_engine_config(data["engine"])
+                except ValueError as e:
+                    return jsonify({"success": False, "error": str(e)}), 400
+                add_log(f"engine を変えました: {engine}")
 
             if "folder_id" in data:
                 config["folder_id"] = data["folder_id"]
@@ -1581,6 +1602,7 @@ def api_config():
             return jsonify({
                 "success": True,
                 "config": config,
+                "engine": engine or load_engine_config(),
             })
 
         except Exception as e:

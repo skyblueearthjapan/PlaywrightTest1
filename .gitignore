@@ -24,6 +24,8 @@ state.json
 # Google Drive認証情報（機密）
 credentials/
 config/drive_config.json
+# 切り替えの旗（サーバーの上で /api/config から書く）
+config/engine.json
 
 # データファイル
 data/
