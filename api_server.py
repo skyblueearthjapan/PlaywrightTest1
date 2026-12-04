@@ -1340,6 +1340,7 @@ def api_actual_time_apply():
     """
     global current_task, actual_time_result_store, actual_time_progress
     from commands.actual_time_edit import validate_request, run_actual_time_edit
+    from lib.kaipoke_actual import actual_time_with_engine
 
     data = request.get_json(silent=True) or {}
     month = data.get("month")
@@ -1385,8 +1386,10 @@ def api_actual_time_apply():
         def run_actual_time_async():
             global current_task, actual_time_result_store
             try:
-                result = run_actual_time_edit(items, month, dry_run=dry_run,
-                                              headless=not headed, progress_callback=on_progress)
+                # 旗 engine.actual（既定 rpa＝今のまま）。http は lib/kaipoke_actual.py（段階 3）
+                result = actual_time_with_engine(run_actual_time_edit, items, month, dry_run=dry_run,
+                                                 headless=not headed, progress_callback=on_progress,
+                                                 log=add_log)
                 add_log(f"actual-time 完了: success={result.get('success')} "
                         f"dry_run_ok={result.get('dry_run_ok')} failed={result.get('failed')}")
                 with job_state_lock:
@@ -1467,6 +1470,7 @@ def api_care_record_time_apply():
     """
     global current_task, care_record_time_result_store, care_record_time_progress
     from commands.care_record_time_edit import validate_request, run_care_record_time_edit
+    from lib.kaipoke_actual import care_record_with_engine
 
     data = request.get_json(silent=True) or {}
     month = data.get("month")
@@ -1512,8 +1516,10 @@ def api_care_record_time_apply():
         def run_care_record_time_async():
             global current_task, care_record_time_result_store
             try:
-                result = run_care_record_time_edit(items, month, dry_run=dry_run,
-                                                   headless=not headed, progress_callback=on_progress)
+                # 旗 engine.care_record（既定 rpa＝今のまま）。http は接続のブラウザの画面（段階 3）
+                result = care_record_with_engine(run_care_record_time_edit, items, month, dry_run=dry_run,
+                                                 headless=not headed, progress_callback=on_progress,
+                                                 log=add_log)
                 add_log(f"care-record-time 完了: success={result.get('success')} "
                         f"dry_run_ok={result.get('dry_run_ok')} failed={result.get('failed')}")
                 with job_state_lock:

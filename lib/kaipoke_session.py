@@ -15,7 +15,8 @@
 - ログイン情報は、今の RPA と同じく環境変数（apply_request_credentials が頼むたびに置く）から
   lib.common.login が読む。この部品は値を持たず、記録にも出さない。アカウントが変わったかは
   法人 ID・ユーザー ID のハッシュで見分ける。
-- 旗（engine.export・engine.events_read）は config/engine.json に置く（/api/config で動いたまま変えられる）。
+- 旗（engine.export・engine.events_read、段階 3 の engine.actual・engine.care_record）は config/engine.json に置く
+  （/api/config で動いたまま変えられる）。段階 3 の月の実績の操作は lib/kaipoke_actual.py。
   既定は "rpa"（今のまま）。"rpa" の間は、この部品のスレッドもブラウザも作らない。
 """
 
@@ -45,7 +46,7 @@ CALL_TIMEOUT_SEC = 600            # 1 件の仕事を待つ上限（ログイン
 NIGHT_CLOSE_HOURS_JST = (23, 5)   # この間（23:00〜翌 5:00 JST）は、ジョブが無ければ閉じる
 JST = _dt.timezone(_dt.timedelta(hours=9))
 
-ENGINE_OPS = ("export", "events_read")
+ENGINE_OPS = ("export", "events_read", "actual", "care_record")
 ENGINE_VALUES = ("rpa", "http")
 DEFAULT_ENGINE = "rpa"
 
@@ -185,6 +186,7 @@ class KaipokeSession:
         self._start_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._busy = False
+        self._jobs = 0  # 何件もの call にまたがるジョブ（段階 3 の月の実績）の数。0 でないと夜に閉じない
         # 専用のスレッドだけが触る
         self._b = None
         self._account = None
@@ -223,6 +225,17 @@ class KaipokeSession:
         if "error" in box:
             raise box["error"]
         return box.get("value")
+
+    @contextlib.contextmanager
+    def job_scope(self):
+        """何件もの call にまたがるジョブの間は、夜でも閉じない（設計 §7：夜はジョブが無いときだけ閉じる）"""
+        with self._state_lock:
+            self._jobs += 1
+        try:
+            yield self
+        finally:
+            with self._state_lock:
+                self._jobs -= 1
 
     def shutdown(self, timeout: float = 30):
         if self._thread and self._thread.is_alive():
@@ -281,7 +294,8 @@ class KaipokeSession:
         """仕事と仕事の間：夜は閉じる・期限が来ていれば合図を送る"""
         if self._b is None:
             return
-        if self._night_close and in_night_close(_dt.datetime.fromtimestamp(self._clock(), tz=_dt.timezone.utc)):
+        now = _dt.datetime.fromtimestamp(self._clock(), tz=_dt.timezone.utc)
+        if self._night_close and self._jobs == 0 and in_night_close(now):
             self._close("night")
             return
         last = self._st["last_heartbeat"] or self._st["last_ok"] or 0
