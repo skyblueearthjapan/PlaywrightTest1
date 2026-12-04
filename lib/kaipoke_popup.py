@@ -47,6 +47,17 @@ _ALLOWED = [
     ("POST", r"/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"),
 ]
 
+# 段階 4（予定の反映）で足す送り先：追加の流れ（doInitPopup・populateInsurance・doClearHelper・
+# changeEstimation）と削除の流れ（ajaxCheckHasRelationHelpers・checkDelete…・dell…）。
+# http_probe の一覧（12/4 の T5・T6 で通った）から、使うものだけを写した。一括の操作は入れない。
+# 段階 3（月の実績）の Transport は今の _ALLOWED のまま（削除・追加の送り先を呼べない）。
+_ALLOWED_APPLY = _ALLOWED + [
+    ("POST", r"/bizhnc/monthlyShiftAssignPopup/(doInitPopup|doClearHelper)/"),
+    ("POST", r"/bizhnc/commonShiftAssignPopup/(populateInsurance|changeEstimation)/"),
+    ("POST", r"/bizhnc/monthlyShiftsList/(ajaxCheckHasRelationHelpers|checkDeleteMonthlyShiftsFromPopup"
+             r"|dellMonthlyShiftsFromPopup)/"),
+]
+
 # 書き込みの送り先（write=True のときだけ送る）
 _WRITE_PATHS = re.compile(r"/(regisMonthlyShiftsFromPopup|dellMonthlyShiftsFromPopup|updateCareRecordForm"
                           r"|addIndividualMonthlyShiftAssign|deleteIndividualMonthlyShiftAssign)/?$")
@@ -70,14 +81,14 @@ def is_delete_ok(body_pairs) -> bool:
     return bool(vals) and all(v == "0" for v in vals)
 
 
-def check_allowed(method: str, url: str) -> str:
-    """許可の一覧に照らし、絶対 URL を返す。合わなければ PopupStop。"""
+def check_allowed(method: str, url: str, allowed=None) -> str:
+    """許可の一覧（既定は段階 3 の _ALLOWED）に照らし、絶対 URL を返す。合わなければ PopupStop。"""
     full = url if url.startswith("http") else BASE + url
     parts = urlsplit(full)
     if f"{parts.scheme}://{parts.netloc}" != BASE:
         raise PopupStop("endpoint_not_allowed", parts.netloc)
     method = method.upper()
-    for methods, pattern in _ALLOWED:
+    for methods, pattern in (_ALLOWED if allowed is None else allowed):
         if method in methods.split("|") and re.fullmatch(pattern, parts.path):
             return full
     raise PopupStop("endpoint_not_allowed", f"{method} {parts.path}")
@@ -1016,6 +1027,49 @@ def collect_actual_entries_html(html_or_root) -> list:
                             else (_norm(_text_content(rec_box)) if rec_box is not None else "")),
             "row": parse_edit_onclick(oc),
         })
+    return out
+
+
+def collect_plan_entries_html(html_or_root) -> list:
+    """一覧の HTML から予定側（onclick の 3 番目が '01'）の行を読む（段階 4 で足した）。
+
+    行の特定を今の RPA（commands/auto_apply._select_target）と同じ決まりでするため、時刻の文字
+    （time_text）と職員 1 の名前（staff_text＝td.staff-list の 1 行目の名前の欄）をそろえる。
+    時刻は parse_list_rows と同じ読み方（service-name・record-time を除いた欄の文字）。
+    """
+    root = html_or_root if isinstance(html_or_root, Node) else parse_html(html_or_root)
+    out = []
+    for a in root.iter():
+        if a.tag != "a":
+            continue
+        row = parse_edit_onclick(a.attrs.get("onclick", ""))
+        if not row or row["division"] != "01" or not row["id_detail"]:
+            continue
+        area = a.ancestor(tag="div", cls="service-detail-area")
+        start, end = parse_time_range(area.text(skip_cls=("service-name", "record-time")) if area is not None else "")
+        staff, staff_ids = [], []
+        td = a.ancestor(tag="td")
+        for sib in (td.element_siblings_after() if td is not None else []):
+            if sib.tag == "td" and "staff-list" in sib.classes():
+                for tr in sib.find_all(tag="tr"):
+                    cell = next((x for x in tr.iter() if x.tag == "td" and "job-type" not in x.classes()), None)
+                    if cell is None:
+                        continue
+                    staff.append(_norm(_text_content(cell)))
+                    sid = ""
+                    for x in tr.iter():
+                        mm = _HELPER_RE.search(x.attrs.get("onclick") or "")
+                        if mm:
+                            sid = mm.group(1)
+                            break
+                    staff_ids.append(sid)
+                break
+            if sib.tag == "td" and sib.find(tag="a") is not None and \
+                    parse_edit_onclick(sib.find(tag="a").attrs.get("onclick", "")):
+                break
+        out.append({"row": row, "start": start, "end": end,
+                    "time_text": f"{start} ～ {end}" if start else "",
+                    "staff_text": staff[0] if staff else "", "staff_all": staff, "staff_ids": staff_ids})
     return out
 
 

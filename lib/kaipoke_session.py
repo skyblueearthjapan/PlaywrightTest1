@@ -17,6 +17,8 @@
   法人 ID・ユーザー ID のハッシュで見分ける。
 - 旗（engine.export・engine.events_read、段階 3 の engine.actual・engine.care_record）は config/engine.json に置く
   （/api/config で動いたまま変えられる）。段階 3 の月の実績の操作は lib/kaipoke_actual.py。
+  段階 4 の予定の反映は行の種類ごとの旗 apply_edit_staff・apply_edit_time・apply_delete・apply_add・
+  apply_date_change（lib/kaipoke_apply.py）。
   既定は "rpa"（今のまま）。"rpa" の間は、この部品のスレッドもブラウザも作らない。
 """
 
@@ -46,7 +48,9 @@ CALL_TIMEOUT_SEC = 600            # 1 件の仕事を待つ上限（ログイン
 NIGHT_CLOSE_HOURS_JST = (23, 5)   # この間（23:00〜翌 5:00 JST）は、ジョブが無ければ閉じる
 JST = _dt.timezone(_dt.timedelta(hours=9))
 
-ENGINE_OPS = ("export", "events_read", "actual", "care_record")
+# 段階 4（予定の反映 /api/apply）は行の種類ごとに旗を分ける（lib/kaipoke_apply.py）
+APPLY_ENGINE_OPS = ("apply_edit_staff", "apply_edit_time", "apply_delete", "apply_add", "apply_date_change")
+ENGINE_OPS = ("export", "events_read", "actual", "care_record") + APPLY_ENGINE_OPS
 ENGINE_VALUES = ("rpa", "http")
 DEFAULT_ENGINE = "rpa"
 

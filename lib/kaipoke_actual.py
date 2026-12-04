@@ -86,6 +86,8 @@ UNKNOWN_ADVICE = "書き込みを送った後に止まりました。カイポ�
 class Transport:
     """1 つのジョブの中で、token・一覧の HTML・利用者の一覧を持ち回す。接続の専用のスレッドからだけ使う。"""
 
+    allowed = None  # 送り先の許可の一覧（None＝段階 3 の kp._ALLOWED。段階 4 は kp._ALLOWED_APPLY）
+
     def __init__(self, *, sleep=time.sleep, clock=time.monotonic):
         self.conn = None
         self.sleep, self.clock = sleep, clock
@@ -110,7 +112,7 @@ class Transport:
 
     def request(self, method: str, url: str, *, pairs=None, kind: str = "ajax", write: bool = False,
                 what: str = "") -> str:
-        full = kp.check_allowed(method, url)
+        full = kp.check_allowed(method, url, self.allowed)
         path = urlsplit(full).path
         if kp.is_write_url(full) != bool(write):
             raise kp.PopupStop("endpoint_not_allowed", path)

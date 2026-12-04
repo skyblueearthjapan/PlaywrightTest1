@@ -15,6 +15,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import lib.kaipoke_session as ks  # noqa: E402
 
+# 旗の既定（段階 4 で予定の反映の旗 apply_* を足した）
+ALL_RPA = {"export": "rpa", "events_read": "rpa", "actual": "rpa", "care_record": "rpa",
+           "apply_edit_staff": "rpa", "apply_edit_time": "rpa", "apply_delete": "rpa", "apply_add": "rpa",
+           "apply_date_change": "rpa"}
+
 SECRET = "pw-SECRET-xyz"
 # 昼（JST 12:00）＝夜に閉じる時間の外
 NOON_UTC = _dt.datetime(2026, 12, 4, 3, 0, tzinfo=_dt.timezone.utc).timestamp()
@@ -108,22 +113,19 @@ def make(clock=None, login=None, logs=None, **kw):
 # -----------------------------------------------------------------------------
 
 def test_engine_defaults_to_rpa_without_file(tmp_path):
-    assert ks.load_engine_config() == {"export": "rpa", "events_read": "rpa", "actual": "rpa",
-                                     "care_record": "rpa"}
+    assert ks.load_engine_config() == ALL_RPA
     assert ks.get_engine("export") == "rpa"
 
 
 def test_engine_unknown_values_fall_back_to_rpa(tmp_path):
     ks.ENGINE_CONFIG_PATH.write_text(json.dumps({"export": "HTTP", "events_read": 1}), encoding="utf-8")
-    assert ks.load_engine_config() == {"export": "rpa", "events_read": "rpa", "actual": "rpa",
-                                     "care_record": "rpa"}
+    assert ks.load_engine_config() == ALL_RPA
     ks.ENGINE_CONFIG_PATH.write_text("{broken", encoding="utf-8")
     assert ks.get_engine("events_read") == "rpa"
 
 
 def test_save_engine_config_round_trip_and_rejects_bad():
-    assert ks.save_engine_config({"export": "http"}) == {"export": "http", "events_read": "rpa", "actual": "rpa",
-                                                          "care_record": "rpa"}
+    assert ks.save_engine_config({"export": "http"}) == {**ALL_RPA, "export": "http"}
     assert ks.get_engine("export") == "http"
     with pytest.raises(ValueError):
         ks.save_engine_config({"apply": "http"})
@@ -131,8 +133,7 @@ def test_save_engine_config_round_trip_and_rejects_bad():
         ks.save_engine_config({"events_read": "fast"})
     with pytest.raises(ValueError):
         ks.save_engine_config(["export"])
-    assert ks.load_engine_config() == {"export": "http", "events_read": "rpa", "actual": "rpa",
-                                     "care_record": "rpa"}
+    assert ks.load_engine_config() == {**ALL_RPA, "export": "http"}
 
 
 # -----------------------------------------------------------------------------
@@ -556,14 +557,12 @@ def test_config_engine_get_and_post(client, monkeypatch):
     monkeypatch.setattr(api, "load_drive_config", lambda: {"folder_id": ""})
     monkeypatch.setattr(api, "save_drive_config", lambda cfg: None)
     h = {"Authorization": f"Bearer {api.API_TOKEN}"}
-    assert c.get("/api/config", headers=h).get_json()["engine"] == {"export": "rpa", "events_read": "rpa",
-                                                                   "actual": "rpa", "care_record": "rpa"}
+    assert c.get("/api/config", headers=h).get_json()["engine"] == ALL_RPA
     r = c.post("/api/config", json={"engine": {"export": "http"}}, headers=h)
     assert r.status_code == 200 and r.get_json()["engine"]["export"] == "http"
     r = c.post("/api/config", json={"engine": {"export": "turbo"}}, headers=h)
     assert r.status_code == 400
-    assert ks.load_engine_config() == {"export": "http", "events_read": "rpa", "actual": "rpa",
-                                     "care_record": "rpa"}
+    assert ks.load_engine_config() == {**ALL_RPA, "export": "http"}
 
 
 def test_timed_out_call_is_skipped_if_not_started_and_busy_blocks_jobs(monkeypatch):

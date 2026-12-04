@@ -1,0 +1,861 @@
+# -*- coding: utf-8 -*-
+"""予定の反映（段階 4）：/api/apply の行を、種類ごとの旗で直接の送信（http）か今の RPA へ振り分ける。
+
+設計: CareFlow02 docs/plans/kaipoke-rpa-full-replacement-design-2026-12-02.md（§4・§9 の段階 4・§12・§13-1）
+      CareFlow02 docs/plans/kaipoke-http-connector-design-2026-12-02.md（§3-4 追加・§3-5 削除）
+試しの道具: tools/http_probe.py の step_edit・_verify_edit・step_add・step_delete（12/4 夜の T2・T3・T5・T6 で
+      確かめた手順と止める条件）を写した。窓の本文は lib/kaipoke_popup.py、送る部品は lib/kaipoke_actual.Transport。
+
+旗（config/engine.json・既定 "rpa"＝今のまま）
+  apply_edit_staff   変更：担当だけ（1 人訪問・医療）→ その場の編集
+  apply_edit_time    変更：時刻（と担当）（1 人訪問・医療）→ その場の編集
+  apply_delete       削除（1 人訪問・医療）
+  apply_add          追加（医療・サービス内容あり）
+  apply_date_change  日の変更（1 人訪問・医療）→ 今の _apply_move_with_reorder と同じ順の「足して消す」
+
+RPA のままにする行（旗が http でも）：医療保険でない行（介護保険・業務種別が空・イベント）、2 名訪問の行
+（staff2_from/to がある）、請求区分の変更（grade_change）、担当なし（未割当・空）、日・時刻が読めない行、
+サービス内容が空の追加・日の変更、何も変わらない変更。
+
+振り分けの決まり（同じジョブで http と RPA を混ぜる）
+  - 利用者ごとに決める。その利用者の予定の行が全部 http に当たるときだけ、その利用者を http で送る。
+    1 行でも RPA に当たれば、その利用者の行は全部 RPA（利用者の中の順＝日付→削除・日の変更・変更・追加を
+    今の RPA と同じに保つため。同じ日の行を 2 つの仕組みに分けると、順の守りが崩れる）。
+  - 先に http の利用者を全部送り、接続の仕事が終わってから、残り（RPA の利用者とイベント）を今の
+    run_auto_apply に 1 回で渡す。接続の仕事と RPA のブラウザが同時に動くことはない。
+  - 旗が全部 rpa、または http に当たる利用者がいなければ、run_auto_apply を今と同じ引数でそのまま呼ぶ。
+
+止める決まり（書き込みは流し直さない）
+  - 送る前の失敗は failed（書いていない）。ふつうの 1 件の失敗では止めない。
+  - 登録・削除を送った後に確かめられない（時間切れ・返りの失敗の印・セッション切れ・一覧の読み直しの違い）は
+    error（書いたか分からない）。そのジョブの残りは送らない（http の残りも RPA の分も
+    skipped・not_attempted_page_broken にする）。段階 3 と同じく、分からない状態のまま書き足さないため。
+  - 通信の失敗（送る前）が 2 件続いたら止める（今の RPA の「利用者の選択が 2 人続けて失敗」と同じ扱い）。
+  - 止める合図（/api/stop）は 1 件の区切りで見る。残りは今の RPA と同じく details に載せない。
+
+試し（dry_run）：validateMonthlyService（削除は checkDeleteMonthlyShiftsFromPopup）まで送って止める。
+返りの形は今の run_auto_apply と同じ（details[] の鍵・status・reason のコード）。details に engine を足す。
+記録（add_log）に患者様のお名前は書かない。
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as _dt
+import json
+import time
+from pathlib import Path
+
+from commands import auto_apply as aa
+from lib import kaipoke_actual as ka
+from lib import kaipoke_popup as kp
+from lib.diff_engine import load_correction_sheet
+from lib.kaipoke_session import APPLY_ENGINE_OPS, DEFAULT_ENGINE, _reason, get_session, load_engine_config
+from lib.stop_signal import is_stop_requested
+
+POPUP = ka.POPUP
+COMMON = ka.COMMON
+LISTP = ka.LISTP
+REGIS_PATH = ka.REGIS_PATH
+DELL_PATH = LISTP + "dellMonthlyShiftsFromPopup/"
+
+MEDICAL = "医療保険"
+UNASSIGNED = ("未割当", "-")
+ACTION_ORDER = {"delete": 0, "date_change": 1, "edit": 2, "add": 3}  # 今の run_auto_apply と同じ
+STOP_AFTER_TRANSPORT_FAILURES = 2
+NOT_ATTEMPTED = "not_attempted_page_broken"
+UNKNOWN_ADVICE = ka.UNKNOWN_ADVICE
+
+# 送る前の PopupStop のうち、通信・画面の形の失敗（続けば止める）。ほかは 1 件の止める条件（failed）
+_TRANSPORT_STOPS = {"http_status", "json_unreadable", "list_form_missing", "popup_form_missing",
+                    "list_not_target", "endpoint_not_allowed", "user_select_missing", "user_select_empty"}
+
+# 職種の番号（仕様 §2-3：03 看護師・07 准看護師）。jobDivisionList に名前が無いときだけ使う
+_QUAL_CODE = {"看護師": "03", "准看護師": "07"}
+_JOB_LABEL_KEYS = ("name", "text", "label", "jobDivisionName", "nameJobDivision")
+
+
+class ApplyTransport(ka.Transport):
+    """段階 4 の送り先（追加・削除の流れ）まで許す Transport"""
+    allowed = kp._ALLOWED_APPLY
+
+
+class _Fail(Exception):
+    """送る前に止める（書いていない）。reason は今の理由のコード（None なら行の種類の既定）、message は補足"""
+
+    def __init__(self, reason, message=""):
+        super().__init__(message or reason or "")
+        self.reason = reason
+        self.message = message
+
+
+def _out(o, reason=None, message="", **kw):
+    return {"o": o, "reason": reason, "message": message, **kw}
+
+
+def _hhmm(v) -> str:
+    return kp.normalize_hhmm(v)
+
+
+def _staff_ok(name) -> bool:
+    n = (name or "").strip()
+    return bool(n) and n not in UNASSIGNED
+
+
+def _day_ok(d) -> bool:
+    return (d or "").strip().isdigit() and 1 <= int(d.strip()) <= 31
+
+
+# =============================================================================
+# 振り分け
+# =============================================================================
+
+def classify(c) -> str | None:
+    """1 行が直接の送信の対象なら旗の名前、RPA のままなら None"""
+    if c.business_type != MEDICAL or c.grade_change:
+        return None
+    if (c.staff2_from or "").strip() or (c.staff2_to or "").strip():
+        return None
+    old_ok = _day_ok(c.date_from) and _staff_ok(c.staff1_from) and _hhmm(c.start_time_from) and _hhmm(c.end_time_from)
+    new_ok = _day_ok(c.date_to) and _staff_ok(c.staff1_to) and _hhmm(c.start_time_to) and _hhmm(c.end_time_to)
+    service = bool((c.service_type or "").strip())
+    if c.action == "delete":
+        return "apply_delete" if old_ok else None
+    if c.action == "add":
+        return "apply_add" if new_ok and service else None
+    if c.action == "date_change":
+        return "apply_date_change" if old_ok and new_ok and service else None
+    if c.action == "edit":
+        if not (old_ok and new_ok) or c.date_from.strip() != c.date_to.strip():
+            return None
+        if (_hhmm(c.start_time_from), _hhmm(c.end_time_from)) != (_hhmm(c.start_time_to), _hhmm(c.end_time_to)):
+            return "apply_edit_time"
+        if not aa._staff_text_matches(c.staff1_from, c.staff1_to):
+            return "apply_edit_staff"
+    return None
+
+
+def _sort_key(c):
+    day = (int(c.date_from) if c.date_from and c.date_from.isdigit() else
+           int(c.date_to) if c.date_to and c.date_to.isdigit() else 99)
+    return (day, ACTION_ORDER.get(c.action, 9))
+
+
+def plan_routes(corrections: list, engines: dict):
+    """(http の利用者 [(名前, [行…])], RPA へ渡す行 [行…]（元の順）)"""
+    groups = {}
+    for c in corrections:
+        if c.is_schedule():
+            groups.setdefault(c.user_name, []).append(c)
+    http_users, http_ids = [], set()
+    for user, cs in groups.items():
+        kinds = [classify(c) for c in cs]
+        if all(k and engines.get(k, DEFAULT_ENGINE) == "http" for k in kinds):
+            ordered = sorted(zip(cs, kinds), key=lambda ck: _sort_key(ck[0]))
+            http_users.append((user, ordered))
+            http_ids.update(id(c) for c in cs)
+    rpa = [c for c in corrections if id(c) not in http_ids]
+    return http_users, rpa
+
+
+def filter_corrections(corrections, limit=None, action_filter=None, business_type_filter=None, target_users=None):
+    """run_auto_apply と同じ絞り込み（順も同じ）"""
+    if action_filter:
+        corrections = [c for c in corrections if c.action == action_filter]
+    if business_type_filter:
+        if business_type_filter == "イベント":
+            corrections = [c for c in corrections if c.is_event()]
+        else:
+            corrections = [c for c in corrections if c.business_type == business_type_filter]
+    if target_users:
+        targets = [aa.normalize_name(u) for u in target_users]
+        corrections = [c for c in corrections if aa.normalize_name(c.user_name) in targets]
+    if limit:
+        corrections = corrections[:limit]
+    return corrections
+
+
+# =============================================================================
+# 窓の読み取りと止める条件（接続の専用のスレッドで動く）
+# =============================================================================
+
+def _plan_entries(html, ym, uid):
+    return [e for e in kp.collect_plan_entries_html(html) if e["row"]["ym"] == ym and e["row"]["user_id"] == uid]
+
+
+def _find(entries, day, start, end, staff):
+    """今の RPA と同じ決まり（_select_target：日・開始・終了・職員 1 の完全一致、2 行以上なら選ばない）"""
+    cands = [e for e in entries if e["row"]["day"] == day]
+    target, why, _ = aa._select_target(cands, start, end, staff)
+    return target, why
+
+
+def _day_count(entries, day):
+    return len([e for e in entries if e["row"]["day"] == day])
+
+
+def _helper_by_name(monthly, name):
+    """listCareHelper（その日に選べる職員）から名前で 1 人。当たらなければ staff_not_found"""
+    dtos = (monthly or {}).get("lsActDateDto") or []
+    helpers = ((dtos[0] or {}).get("listCareHelper") or []) if dtos else []
+    hits = [h for h in helpers if isinstance(h, dict) and kp.js_val(h.get("value")) not in ("", "-999")
+            and aa._staff_text_matches(name, str(h.get("text") or ""))]
+    if len(hits) != 1:
+        raise _Fail("staff_not_found", "staff_ambiguous" if hits else "staff_not_in_listCareHelper")
+    return hits[0]
+
+
+def resolve_job(monthly, helper, staff_name) -> str:
+    """職種を決める。今の RPA と同じ氏名→資格の表（STAFF_QUALIFICATIONS）が先、無ければ職員の既定
+    （defaultJobDivision）。両方あって違えば止める（設計 §3-3：初めは両方を比べる）。どちらも無ければ止める
+    （12/4 の実地：既定が -999 の職員がいる。-999・空のまま登録しない）。"""
+    qual = aa._staff_qualification(staff_name)
+    from_table = None
+    if qual:
+        for o in (monthly or {}).get("jobDivisionList") or []:
+            if isinstance(o, dict) and any(str(o.get(k) or "").strip() == qual for k in _JOB_LABEL_KEYS):
+                from_table = kp.js_val(o.get("code", o.get("value")))
+                break
+        from_table = from_table or _QUAL_CODE.get(qual)
+    default = kp.js_val((helper or {}).get("defaultJobDivision"))
+    default = None if default in ("", "-999") else default
+    if from_table and default and from_table != default:
+        raise _Fail(None, f"job_division_mismatch:table={from_table},default={default}")
+    job = from_table or default
+    if not job:
+        raise _Fail(None, "job_division_unset（STAFF_QUALIFICATIONS にも職員の既定にも職種がありません）")
+    return job
+
+
+def _open_checked(t, entry, start, end):
+    """行の窓を開き、一覧で選んだ行と同じか・直接送ってよい行かを確かめる（http_probe の step_edit の守り）"""
+    row = entry["row"]
+    if row["insurance"] != "88":
+        raise _Fail(None, f"insurance_not_supported:{row['insurance']}")
+    j = t.open_edit(row)
+    R, M = j["result"], j.get("monthly") or {}
+    cur = kp.current_from_popup(R, M)
+    if cur["division"] != "01":
+        raise _Fail(None, f"division_mismatch:{cur['division']}")
+    if kp.js_val(R.get("insuranceDivision")) not in ("88",):
+        raise _Fail(None, f"insurance_not_supported:{kp.js_val(R.get('insuranceDivision'))}")
+    ids = entry.get("staff_ids") or []
+    if (cur["start"], cur["end"]) != (start, end) or (ids and ids[0] and ids[0] != cur["staff1_id"]):
+        raise _Fail(None, "dialog_mismatch")
+    if kp.js_val(R.get("fixedFormMedical")) == "1":
+        raise _Fail(None, "fixed_form_medical")
+    if cur["rows"] != 1:
+        raise _Fail(None, f"popup_rows_not_one:{cur['rows']}")
+    lday = kp.check_list_day(M, row["ym"], row["day"])
+    raw = kp.raw_staff_snapshot(M)
+    if raw["chargeStaff1Id"] == "-999":
+        raise _Fail(None, "staff1_unset")
+    if raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999":
+        raise _Fail(None, "two_person_row（2 名訪問の行は RPA で送ります）")
+    return R, M, cur, lday, raw
+
+
+def _validate(t, body):
+    v = t.ajax_json(POPUP + "validateMonthlyService/", body, what="validateMonthlyService")
+    try:
+        kp.check_validate(v)
+    except kp.PopupStop:
+        msg = v.get("msg") if isinstance(v, dict) else None
+        msgs = [str(m)[:200] for m in (msg if isinstance(msg, list) else [msg]) if m not in (None, "")]
+        raise _Fail("register_failed", "validate_rejected:" + " / ".join(msgs)) from None
+
+
+def _post_write(t, fn):
+    """書き込みと、その後の確かめ。何が起きても例外を外へ出さない（流し直さない）。
+    返り：None（確かめた）か、理由の文字（書いたか分からない）"""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        if not t.write_sent:
+            raise
+        return ka._summary(e) if isinstance(e, kp.PopupStop) else _reason(e)
+
+
+def _rejected(html):
+    markers = kp.rejection_markers(kp.response_messages(html))
+    return f"write_rejected_by_server:{','.join(markers)}" if markers else None
+
+
+# =============================================================================
+# 段（1 回の job.call に 1 つ。書き込みは多くて 1 本）
+# =============================================================================
+
+def edit_op(t, ym, uid, c, dry_run):
+    """変更（担当だけ／時刻と担当）をその場の編集で（http_probe.step_edit・_verify_edit の写し）"""
+    day = int(c.date_from)
+    s0, e0, s1, e1 = _hhmm(c.start_time_from), _hhmm(c.end_time_from), _hhmm(c.start_time_to), _hhmm(c.end_time_to)
+    html = t.load_list(ym, uid)
+    entries = _plan_entries(html, ym, uid)
+    target, why = _find(entries, day, s0, e0, c.staff1_from)
+    if target is None:
+        if why == "entry_not_found" and _find(entries, day, s1, e1, c.staff1_to)[0] is not None:
+            return _out("already", message="already_applied")
+        return _out("fail", "entry_not_found", why or "")
+    before_day = _day_count(entries, day)
+    row = target["row"]
+    R, M, cur, lday, raw_before = _open_checked(t, target, s0, e0)
+    want = {"start": s1, "end": e1, "staff1_id": cur["staff1_id"]}
+    overrides, want_job = {}, None
+    if not aa._staff_text_matches(c.staff1_from, c.staff1_to):
+        h = _helper_by_name(M, c.staff1_to)
+        want["staff1_id"] = kp.js_val(h.get("value"))
+        if want["staff1_id"] != cur["staff1_id"]:
+            want_job = resolve_job(M, h, c.staff1_to)
+            overrides[(1, 1)] = (want["staff1_id"], want_job)
+    if (want["start"], want["end"], want["staff1_id"]) == (cur["start"], cur["end"], cur["staff1_id"]):
+        return _out("already", message="already_applied")
+
+    base = t.edit_base_body(row, R, M, list_day=lday)
+    if want["start"] != cur["start"]:
+        # 画面は開始を変えると populateEstimationEndTime を呼ぶ。返りは終了の時刻 3 欄だけを取り込む
+        # （12/4 の実地：まるごと置き換えると 500、重ねると曜日の印が変わった）
+        body0 = t.edit_base_body(row, R, M, times={"start": want["start"]}, list_day=lday)
+        j2 = t.ajax_json(COMMON + "populateEstimationEndTime/", body0, what="populateEstimationEndTime")
+        if not isinstance(j2, dict) or not isinstance(j2.get("result"), dict):
+            raise _Fail(None, "populate_end_time_failed")
+        R = kp.merge_popup_result(R, {k: j2["result"].get(k) for k in kp._END_TIME_KEYS})
+    times = {"start": want["start"], "end": want["end"]}
+    body1 = t.edit_base_body(row, R, M, times=times, staff_overrides=overrides, list_day=lday)
+    dh = t.ajax_json(POPUP + "doDisplayHelper/", body1, what="doDisplayHelper")
+    kp.check_display_helper(dh)
+    M2 = dh["monthly"]
+    kp.check_display_helper_one_row(M2, lday)
+    if overrides and kp.helper_entry(M2, want["staff1_id"]) is None:
+        raise _Fail("staff_not_found", "staff_not_in_doDisplayHelper")
+    body2 = t.edit_base_body(row, R, M2, times=times, staff_overrides=overrides, list_day=lday)
+    got = dict(body2)
+    if got.get("chargeStaff1Id1") != want["staff1_id"]:
+        raise _Fail(None, "staff1_not_kept")
+    allowed = set(kp._TIME_FIELDS) | {"tokenValue"}
+    if overrides:
+        allowed |= {"chargeStaff1Id1", "chargeStaff1JobDivision1"}
+    diff = kp.body_diff_outside(base, body2, allowed)
+    if diff:
+        raise _Fail(None, f"body_changed_outside_edit:{','.join(diff)}")
+    sh, sm1, sm2 = kp.split_hhmm(want["start"])
+    eh, em1, em2 = kp.split_hhmm(want["end"])
+    if [got.get(k) for k in kp._TIME_FIELDS] != [sh, sm1, sm2, eh, em1, em2]:
+        raise _Fail(None, "time_set_failed")
+    if overrides and "chargeStaff1JobDivision1" in got and got["chargeStaff1JobDivision1"] != want_job:
+        raise _Fail(None, f"job_division_not_set:{got['chargeStaff1JobDivision1']}")
+    _validate(t, body2)
+    if dry_run:
+        return _out("done", message="dry_run_validated")
+
+    def write():
+        final = [(k, t.token if k == "tokenValue" else v) for k, v in body2]
+        html2 = t.request("POST", REGIS_PATH, pairs=final, kind="form", write=True,
+                          what="regisMonthlyShiftsFromPopup")
+        return _verify_edit(t, html2, ym, uid, day, before_day, cur, want, raw_before, overrides, want_job)
+    why = _post_write(t, write)
+    return _out("unknown", message=why) if why else _out("done")
+
+
+def _verify_edit(t, html, ym, uid, day, before_day, cur, want, raw_before, overrides, want_job):
+    """登録の返り（一覧）で確かめる。12/4 の T5：編集すると行の番号が新しくなるので、日・時刻・職員 1 で探す"""
+    why = _rejected(html)
+    if why:
+        return why
+    t.accept_list_html(html, ym, uid)
+    day_rows = kp.rows_on_day([r for r in kp.parse_list_rows(html) if r["ym"] == ym and r["user_id"] == uid],
+                              "01", day)
+    if len(day_rows) != before_day:
+        return f"day_count_mismatch:{before_day}->{len(day_rows)}"
+    hits = [r for r in day_rows if (r["start"], r["end"]) == (want["start"], want["end"])
+            and (not r["staff"] or r["staff"][0]["id"] in ("", want["staff1_id"]))]
+    if len(hits) != 1:
+        return f"new_row_not_unique:{len(hits)}"
+    olds = [r for r in day_rows if (r["start"], r["end"]) == (cur["start"], cur["end"])
+            and r["staff"] and r["staff"][0]["id"] == cur["staff1_id"] and r is not hits[0]]
+    if olds:
+        return "old_row_remains"
+    j = t.open_edit(hits[0])
+    Ma = j.get("monthly") or {}
+    now = kp.current_from_popup(j["result"], Ma)
+    if (now["start"], now["end"], now["staff1_id"]) != (want["start"], want["end"], want["staff1_id"]):
+        return "after_values_mismatch"
+    keep = {k: v for k, v in raw_before.items()
+            if not (overrides and k in ("chargeStaff1Id", "chargeStaff1JobDivision"))}
+    diff = kp.snapshot_diff(keep, kp.raw_staff_snapshot(Ma, exclude_staff1=bool(overrides)))
+    if diff:
+        return f"staff_fields_changed_after_write:{','.join(diff)}"
+    if overrides and want_job is not None and kp.raw_staff_snapshot(Ma)["chargeStaff1JobDivision"] != want_job:
+        return "job_division_after_write"
+    return None
+
+
+def add_op(t, ym, uid, day, start, end, staff_name, service_type, dry_run, check_existing=True):
+    """予定を 1 件足す（http_probe.step_add の写し。区分は service_type から resolve_medical_selects で決める）"""
+    st = (service_type or "").strip()
+    sel = aa.resolve_medical_selects(st)
+    if not st or sel["expected_content"] != st:
+        # 分からないサービス内容は送らない（設計 §4。らく助の門番 rpa_capability と同じ 4 通りだけ）
+        raise _Fail(None, "service_type_unknown")
+    estimates = [sel["estimate1"], sel["estimate2"], sel["estimate3"]]
+    html = t.load_list(ym, uid)
+    entries = _plan_entries(html, ym, uid)
+    if check_existing:
+        hit, why = _find(entries, day, start, end, staff_name)
+        if hit is not None or why == "ambiguous_entry":
+            return _out("already", message="already_applied")
+    before_ids = {e["row"]["id_detail"] for e in entries if e["row"]["day"] == day}
+
+    common = dict(ym=ym, user_id=uid, name_screen=t.popup_static.get("nameScreen", ""), id_detail="0",
+                  day_selected=t.popup_static.get("daySelected", ""))
+    init_pairs = kp.compose_static(t.popup_ctrls, {
+        "tokenValue": t.token, "inPopupPopupMode": "add", "inPopupServiceOfferYm": ym,
+        "inPopupMonthlyOrWeekly": "1", "inPopupIsFirst": "1", "inPopupUserInternalId": uid,
+        "inPopupInsuranceDivision": "01", "idMonthlyDetails": "0"})
+    j0 = t.ajax_json(POPUP + "doInitPopup/", init_pairs, what="doInitPopup")
+    kp.check_popup_open(j0, "doInitPopup")
+    R, M = j0["result"], j0.get("monthly")
+    sticky = {}
+
+    def body(R_, M_, **kw):
+        kw.setdefault("staff_overrides", None)
+        return kp.build_popup_body(t.popup_static, R_, M_, mode="add", radio_insurance="88", token=t.token,
+                                   plan_radio="01", sticky=sticky, **common, **kw)
+
+    # 保険を医療に：changeDivision は区分を先頭に戻す → populateInsurance。返りは doInitPopup の値に重ねる
+    # （返りに無い欄を消さない・12/4 の実地）
+    first_est = {i + 1: (kp._opt_values((d or {}).get("lsEstimationDivision")) or ["-999"])[0]
+                 for i, d in enumerate(R.get("estimationDtoList") or [])}
+    j1 = t.ajax_json(COMMON + "populateInsurance/", body(R, M, estimates=first_est, list_day=""),
+                     what="populateInsurance")
+    if not isinstance(j1, dict) or not isinstance(j1.get("result"), dict):
+        raise _Fail(None, "populate_insurance_failed")
+    R = kp.merge_popup_result(R, j1["result"])
+    if kp.js_val(R.get("insuranceDivision")) not in ("88", ""):
+        raise _Fail(None, "insurance_not_medical_after_populate")
+    jc = t.ajax_json(POPUP + "doClearHelper/", [], what="doClearHelper")
+    M = (jc or {}).get("monthly") if isinstance(jc, dict) else None
+    chosen = {}
+    for i, val in enumerate(estimates, start=1):
+        dtos = R.get("estimationDtoList") or []
+        if i > len(dtos):
+            raise _Fail(None, "estimation_slots_differ")
+        if val not in kp._opt_values((dtos[i - 1] or {}).get("lsEstimationDivision")):
+            raise _Fail(None, f"estimation_value_not_offered:{i}")
+        chosen[i] = val
+        b = [(k, "" if k == "inPopupAmplifierCount" else v) for k, v in body(R, M, estimates=dict(chosen), list_day="")]
+        jj = t.ajax_json(COMMON + "changeEstimation/", b, what=f"changeEstimation{i}")
+        if not isinstance(jj, dict) or not isinstance(jj.get("result"), dict):
+            raise _Fail(None, f"change_estimation_failed:{i}")
+        R = kp.merge_popup_result(R, jj["result"])
+        got = kp.js_val(((R.get("estimationDtoList") or [{}] * i)[i - 1] or {}).get("estimationSelected"))
+        if got != val:
+            raise _Fail(None, f"estimation_not_kept:{i}")
+    je = t.ajax_json(COMMON + "populateEstimationEndTime/", body(R, M, times={"start": start}, list_day=""),
+                     what="populateEstimationEndTime")
+    if not isinstance(je, dict) or not isinstance(je.get("result"), dict):
+        raise _Fail(None, "populate_end_time_failed")
+    R = kp.merge_popup_result(R, {k: je["result"].get(k) for k in kp._END_TIME_KEYS})
+    lday = kp.ymd_slash(ym, day)
+    base_flags = {f"inPopup{d}PlanFlag": kp.js_val(R.get(k)) for d, k in zip(kp._DAYS, kp._FLAG_KEYS)}
+    flags = kp.week_flags_for_days(ym, [day], base_flags)
+    times = {"start": start, "end": end}
+    dh = t.ajax_json(POPUP + "doDisplayHelper/", body(R, M, times=times, list_day=lday, flags=flags),
+                     what="doDisplayHelper")
+    kp.check_display_helper(dh)
+    M2 = dh["monthly"]
+    kp.check_display_helper_one_row(M2, lday)
+    h = _helper_by_name(M2, staff_name)
+    staff = kp.js_val(h.get("value"))
+    want_job = resolve_job(M2, h, staff_name)
+    final = body(R, M2, times=times, list_day=lday, flags=flags, staff_overrides={(1, 1): (staff, want_job)})
+    got = dict(final)
+    if got.get("chargeStaff1Id1") != staff:
+        raise _Fail(None, "staff1_not_set")
+    if "chargeStaff1JobDivision1" in got and got["chargeStaff1JobDivision1"] != want_job:
+        raise _Fail(None, "job_division_not_set")
+    others = {k: v for k, v in kp.staff_snapshot(final, exclude_staff1=True).items() if "Id" in k}
+    if any(v != "-999" for v in others.values()):
+        raise _Fail(None, "staff23_not_empty")
+    _validate(t, final)
+    if dry_run:
+        return _out("done", message="dry_run_validated")
+
+    def write():
+        body_w = [(k, t.token if k == "tokenValue" else v) for k, v in final]
+        html2 = t.request("POST", REGIS_PATH, pairs=body_w, kind="form", write=True,
+                          what="regisMonthlyShiftsFromPopup")
+        return _verify_add(t, html2, ym, uid, day, start, end, staff, want_job, estimates, before_ids)
+    why = _post_write(t, write)
+    return _out("unknown", message=why) if why else _out("done")
+
+
+def _verify_add(t, html, ym, uid, day, start, end, staff, want_job, estimates, before_ids):
+    why = _rejected(html)
+    if why:
+        return why
+    t.accept_list_html(html, ym, uid)
+    after = kp.rows_on_day([r for r in kp.parse_list_rows(html) if r["ym"] == ym and r["user_id"] == uid], "01", day)
+    new = [r for r in after if r["id_detail"] not in before_ids]
+    if len(after) != len(before_ids) + 1 or len(new) != 1:
+        return f"day_count_mismatch:{len(before_ids)}->{len(after)}"
+    n = new[0]
+    if (n["start"], n["end"]) != (start, end) or (n["staff"] and n["staff"][0]["id"] not in ("", staff)):
+        return "new_row_mismatch"
+    ja = t.open_edit(n)
+    Ra, Ma = ja["result"], ja.get("monthly") or {}
+    now = kp.current_from_popup(Ra, Ma)
+    raw = kp.raw_staff_snapshot(Ma)
+    got_est = [kp.js_val((d or {}).get("estimationSelected")) for d in Ra.get("estimationDtoList") or []]
+    problems = []
+    if (now["start"], now["end"]) != (start, end):
+        problems.append("time")
+    if now["insurance"] != "88":
+        problems.append("insurance")
+    if got_est[:len(estimates)] != list(estimates):
+        problems.append("estimates")
+    if raw["chargeStaff1Id"] != staff:
+        problems.append("staff1_id")
+    if raw["chargeStaff1JobDivision"] != want_job:
+        problems.append("staff1_job_division")
+    if raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999":
+        problems.append("staff23_not_empty")
+    return f"after_add_mismatch:{','.join(problems)}" if problems else None
+
+
+def delete_op(t, ym, uid, day, start, end, staff_name, dry_run):
+    """予定を 1 件消す（http_probe.step_delete の写し）"""
+    html = t.load_list(ym, uid)
+    entries = _plan_entries(html, ym, uid)
+    target, why = _find(entries, day, start, end, staff_name)
+    if target is None:
+        return _out("fail", "entry_not_found", why or "", why=why)
+    before_day = _day_count(entries, day)
+    row = target["row"]
+    R, M, cur, lday, raw = _open_checked(t, target, start, end)
+    idd = row["id_detail"]
+    rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(day))],
+                      what="ajaxCheckHasRelationHelpers")
+    if not isinstance(rel, dict) or kp.js_val(rel.get("result")) != "0":
+        raise _Fail("delete_not_accepted", "has_relation_helpers")
+    body = t.edit_base_body(row, R, M)
+    chk = t.ajax_json(LISTP + "checkDeleteMonthlyShiftsFromPopup/", body, what="checkDeleteMonthlyShiftsFromPopup")
+    if not isinstance(chk, dict) or chk.get("result") is not False:
+        raise _Fail("delete_not_accepted", "delete_check_rejected")
+    if dry_run:
+        return _out("done", message="dry_run_validated")
+
+    def write():
+        body_w = [(k, t.token if k == "tokenValue" else v) for k, v in body]
+        html2 = t.request("POST", DELL_PATH, pairs=body_w, kind="form", write=True, what="dellMonthlyShiftsFromPopup")
+        why2 = _rejected(html2)
+        if why2:
+            return why2
+        t.accept_list_html(html2, ym, uid)
+        after = kp.rows_on_day([r for r in kp.parse_list_rows(html2) if r["ym"] == ym and r["user_id"] == uid],
+                               "01", day)
+        if any(r["id_detail"] == idd for r in after):
+            return "row_still_present"
+        if len(after) != before_day - 1:
+            return f"day_count_mismatch:{before_day}->{len(after)}"
+        return None
+    why = _post_write(t, write)
+    return _out("unknown", message=why) if why else _out("done")
+
+
+def exists_op(t, ym, uid, day, start, end, staff_name):
+    """読むだけ：行があるか（"found"・"absent"・"ambiguous"）"""
+    entries = _plan_entries(t.load_list(ym, uid), ym, uid)
+    target, why = _find(entries, day, start, end, staff_name)
+    return _out("done", found="found" if target is not None else ("ambiguous" if why == "ambiguous_entry"
+                                                                   else "absent"))
+
+
+# =============================================================================
+# 1 行（行の種類ごとに段を組み、今の理由のコードで返す）
+# =============================================================================
+
+def _guard(fn, t):
+    try:
+        return fn(t)
+    except _Fail as e:
+        return _out("fail", e.reason, e.message)
+    except kp.PopupStop as e:
+        if e.reason in _TRANSPORT_STOPS or e.sent_write:
+            raise
+        return _out("fail", None, ka._summary(e))
+
+
+def _step(job, fn):
+    """1 つの段を接続のスレッドで動かす。返り (結果, 合図)。合図は None・"unknown"（書いたか分からない）・
+    "transport"（送る前の通信の失敗）"""
+    job.t.write_sent = False
+    try:
+        out = job.call(lambda conn: _guard(fn, job.t))
+    except Exception as e:  # noqa: BLE001
+        reason = ka._summary(e) if isinstance(e, kp.PopupStop) else _reason(e)
+        if job.t.write_sent or reason == "call_timeout":
+            return _out("unknown", message=reason), "unknown"
+        return _out("fail", None, f"exception:{reason}"), "transport"
+    return out, ("unknown" if out["o"] == "unknown" else None)
+
+
+def _detail(user, c, status, reason=None, message=""):
+    d = {"user": user, "date": c.date_from or c.date_to, "action": c.action, "business_type": c.business_type,
+         "status": status, "engine": "http"}
+    if reason is not None:
+        d["reason"] = reason
+    if message:
+        d["message"] = message
+    return d
+
+
+def _unknown_msg(msg, tag=None):
+    tag = tag or ("session_expired_after_send" if "session_expired_after_send" in (msg or "") else "verify_failed")
+    return f"{tag}:{msg}（{UNKNOWN_ADVICE}）"
+
+
+def _simple(user, c, out, fail_reason, unknown_reason, edit=False):
+    o = out["o"]
+    if o == "done":
+        return _detail(user, c, "success")
+    if o == "already":
+        return _detail(user, c, "skipped", "", "already_applied")
+    if o == "unknown":
+        return _detail(user, c, "error", unknown_reason, _unknown_msg(out["message"]) if edit
+                       else f"{out['message']}（{UNKNOWN_ADVICE}）")
+    return _detail(user, c, "failed", out["reason"] or fail_reason, out["message"])
+
+
+def apply_one(job, ym, uid, user, c, kind, dry_run):
+    """1 行を送る。返り (details の 1 件, 合図)"""
+    if kind in ("apply_edit_staff", "apply_edit_time"):
+        out, sig = _step(job, lambda t: edit_op(t, ym, uid, c, dry_run))
+        return _simple(user, c, out, "register_failed", "register_failed", edit=True), sig
+    if kind == "apply_delete":
+        out, sig = _step(job, lambda t: delete_op(t, ym, uid, int(c.date_from), _hhmm(c.start_time_from),
+                                                  _hhmm(c.end_time_from), c.staff1_from, dry_run))
+        return _simple(user, c, out, "delete_error", "delete_not_verified"), sig
+    if kind == "apply_add":
+        out, sig = _step(job, lambda t: add_op(t, ym, uid, int(c.date_to), _hhmm(c.start_time_to),
+                                               _hhmm(c.end_time_to), c.staff1_to, c.service_type, dry_run))
+        return _simple(user, c, out, "register_failed", "add_may_have_registered"), sig
+    if kind == "apply_date_change":
+        return move(job, ym, uid, user, c, dry_run)
+    raise ValueError(kind)
+
+
+def move(job, ym, uid, user, c, dry_run):
+    """足して消す（今の _apply_move_with_reorder と同じ順・同じ理由のコード）
+
+    キー（日・開始）が違えば「足す → 消す」（足せなければ何も消さない）。同じなら「消す → 足す →
+    だめなら元を足し直す」。どの段も、送った後に確かめられなければ、その先は送らない。
+    """
+    old = (int(c.date_from), _hhmm(c.start_time_from), _hhmm(c.end_time_from), c.staff1_from)
+    new = (int(c.date_to), _hhmm(c.start_time_to), _hhmm(c.end_time_to), c.staff1_to)
+    D = lambda *a: _detail(user, c, *a)  # noqa: E731
+    if aa._needs_add_first(c.date_from, c.start_time_from, c.date_to, c.start_time_to):
+        a, sig = _step(job, lambda t: add_op(t, ym, uid, *new, c.service_type, dry_run))
+        if a["o"] == "unknown":
+            return D("error", "add_may_have_registered", f"{a['message']}（{UNKNOWN_ADVICE}）"), sig
+        if a["o"] == "fail":
+            return D("failed", "add_failed_nothing_deleted", a["message"]), sig
+        if a["o"] == "already":
+            # 新しい行がもうある。元の行も残っていれば、どちらを消すかは人が見る（ここでは何も消さない）
+            x, sig = _step(job, lambda t: exists_op(t, ym, uid, *old))
+            if x["o"] != "done":
+                return D("failed", "add_failed_nothing_deleted", x["message"]), sig
+            if x["found"] == "absent":
+                return D("skipped", "", "already_applied"), None
+            return D("failed", "old_row_remains_duplicate", "new_row_already_present"), None
+        r, sig = _step(job, lambda t: delete_op(t, ym, uid, *old, dry_run))
+        if r["o"] == "unknown":
+            return D("error", "delete_not_verified", f"new_row_added; {r['message']}（{UNKNOWN_ADVICE}）"), sig
+        if r["o"] == "fail":
+            reason = "old_row_remains_ambiguous" if r.get("why") == "ambiguous_entry" else "old_row_remains_duplicate"
+            return D("failed", reason, r["message"]), sig
+        return D("success"), None
+
+    # 同じキー：消す → 足す → だめなら元を足し直す
+    r, sig = _step(job, lambda t: delete_op(t, ym, uid, *old, dry_run))
+    if r["o"] == "unknown":
+        return D("error", "delete_not_verified", f"{r['message']}（{UNKNOWN_ADVICE}）"), sig
+    if r["o"] == "fail":
+        return D("failed", r["reason"] or "delete_error", r["message"]), sig
+    a, sig = _step(job, lambda t: add_op(t, ym, uid, *new, c.service_type, dry_run, check_existing=False))
+    if a["o"] == "done":
+        return D("success"), None
+    if a["o"] == "unknown":
+        return D("error", "add_may_have_registered", f"{a['message']}（{UNKNOWN_ADVICE}）"), sig
+    back = c.service_type_from or c.service_type
+    b, sig2 = _step(job, lambda t: add_op(t, ym, uid, *old, back, dry_run, check_existing=False))
+    if b["o"] == "done":
+        return D("failed", "add_failed_rolled_back", a["message"]), sig
+    if b["o"] == "unknown":
+        return D("error", "add_failed_row_lost", f"rollback: {b['message']}（{UNKNOWN_ADVICE}）"), sig2
+    return D("failed", "add_failed_row_lost", f"{a['message']} / rollback: {b['message']}"), sig2 or sig
+
+
+# =============================================================================
+# ジョブ
+# =============================================================================
+
+def _rpa_skip_detail(c, reason):
+    """RPA へ渡さなかった行（今の run_auto_apply の飛ばしと同じ形）"""
+    if c.is_event():
+        return {"staff": c.staff1_to, "date": c.date_to, "action": "event_add", "business_type": c.business_type,
+                "status": "skipped", "reason": reason, "engine": "rpa"}
+    return {"user": c.user_name, "date": c.date_from or c.date_to, "action": c.action,
+            "business_type": c.business_type, "status": "skipped", "reason": reason, "engine": "rpa"}
+
+
+def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headless, dry_run, correction_sheet,
+                    progress_callback=None, session=None, log=print, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """http の利用者を先に直接送り、終わってから残りを run_auto_apply へ 1 回で渡す"""
+    start_ts = time.time()
+    schedule = [c for c in corrections if c.is_schedule()]
+    events = [c for c in corrections if c.is_event() and c.action == "add"]
+    result = {"total": len(corrections), "schedule_total": len(schedule), "event_total": len(events),
+              "success": 0, "failed": 0, "skipped": 0, "warnings": [], "details": [],
+              "engine": "http+rpa" if rpa_rows else "http"}
+    processed = 0
+
+    def progress(phase, name):
+        if progress_callback:
+            progress_callback({"processed": processed, "total": len(corrections), "phase": phase,
+                               "current_name": name, "success": result["success"], "failed": result["failed"],
+                               "skipped": result["skipped"]})
+
+    def record(d, phase="phase1"):
+        nonlocal processed
+        result["details"].append(d)
+        key = {"success": "success", "skipped": "skipped"}.get(d["status"], "failed")  # error も failed に数える
+        result[key] += 1
+        processed += 1
+        progress(phase, d.get("user") or d.get("staff") or "")
+
+    progress("initializing", "")
+    n_http = sum(len(cs) for _, cs in http_users)
+    log(f"apply(http): 開始 http {n_http}件（利用者 {len(http_users)}名）・rpa {len(rpa_rows)}件 dry_run={dry_run}")
+    sess = session or get_session()
+    ym = month.replace("-", "")
+    stop = None  # None・"stopped"（止める合図）・"page_broken"・"write_unverified"
+    with ka._job_scope(sess):
+        job = ka._Job(sess, sleep, clock)
+        job.t = ApplyTransport(sleep=sleep, clock=clock)
+        progress("setup", "接続のセッションで利用者の一覧を読んでいます")
+        users = job.call(lambda conn: job.t.load_users())  # 読めなければジョブごと失敗（何も書いていない）
+        transport_failures = 0
+        for user, items in http_users:
+            if stop is None and is_stop_requested():
+                stop = "stopped"
+            if stop == "stopped":
+                break
+            if stop:
+                for c, _ in items:
+                    record({**_detail(user, c, "skipped", NOT_ATTEMPTED), "message": _stop_note(stop)})
+                continue
+            uid, note = ka.resolve_user(users, user)
+            if not uid:
+                for c, _ in items:
+                    record(_detail(user, c, "failed", "user_not_found", note or ""))
+                continue
+            for c, kind in items:
+                if stop is None and is_stop_requested():
+                    stop = "stopped"
+                if stop == "stopped":
+                    break
+                if stop:
+                    record({**_detail(user, c, "skipped", NOT_ATTEMPTED), "message": _stop_note(stop)})
+                    continue
+                d, sig = apply_one(job, ym, uid, user, c, kind, dry_run)
+                record(d)
+                log(f"apply(http): {c.action}/{kind} → {d['status']} {d.get('reason') or ''}")
+                if sig == "unknown":
+                    stop = "write_unverified"
+                    log("apply(http): 書いたか分からない行があるので、このジョブの残りは送りません")
+                elif sig == "transport":
+                    transport_failures += 1
+                    if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:
+                        stop = "page_broken"
+                        log(f"apply(http): 通信の失敗が {transport_failures} 回続いたので止めます")
+                else:
+                    transport_failures = 0
+
+    if stop:
+        result["stopped"] = True
+        if stop != "stopped":
+            result["stop_reason"] = stop
+    if rpa_rows and stop == "stopped":
+        pass  # 止める合図：RPA の分は送らない（今の RPA と同じく details に載せない）
+    elif rpa_rows and stop:
+        for c in rpa_rows:
+            if c.is_schedule() or (c.is_event() and c.action == "add"):
+                record({**_rpa_skip_detail(c, NOT_ATTEMPTED), "message": _stop_note(stop)})
+    elif rpa_rows:
+        _run_rpa_part(rpa_run, rpa_rows, result, month=month, headless=headless, dry_run=dry_run,
+                      correction_sheet=correction_sheet, progress_callback=progress_callback,
+                      offset=lambda: processed, total=len(corrections), log=log)
+    result["execution_time_sec"] = round(time.time() - start_ts, 1)
+    result["completed_at"] = _dt.datetime.now().isoformat()
+    log(f"apply(http): 完了 success={result['success']} failed={result['failed']} skipped={result['skipped']}")
+    return result
+
+
+def _stop_note(stop):
+    return {"write_unverified": "前の行が書いたか分からないため送っていません",
+            "page_broken": "通信の失敗が続いたため送っていません"}.get(stop, "")
+
+
+def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction_sheet, progress_callback,
+                  offset, total, log):
+    """残りの行を今の run_auto_apply に 1 回で渡す（絞り込みは済んでいるので、引数の絞り込みは渡さない）"""
+    sheet = Path(correction_sheet).with_name("correction_sheet_rpa_part.json")
+    sheet.parent.mkdir(parents=True, exist_ok=True)
+    sheet.write_text(json.dumps({"corrections": [dataclasses.asdict(c) for c in rows]}, ensure_ascii=False,
+                                indent=2), encoding="utf-8")
+    base = {k: result[k] for k in ("success", "failed", "skipped")}
+    done = offset()
+
+    def on_progress(p):
+        if progress_callback:
+            progress_callback({**p, "processed": done + (p.get("processed") or 0), "total": total,
+                               **{k: base[k] + (p.get(k) or 0) for k in base}})
+    log(f"apply: 残りの {len(rows)}件を RPA で送ります")
+    try:
+        r = rpa_run(correction_sheet=str(sheet), month=month, headless=headless, dry_run=dry_run,
+                    progress_callback=on_progress) or {}
+    except Exception as e:  # noqa: BLE001
+        # RPA の分は結果が分からない。details に載せない（らく助は「結果が返らなかった＝要目視」にする）
+        log(f"apply: RPA の分が止まりました（{type(e).__name__}）")
+        result["rpa_error"] = str(e)[:300]
+        result["warnings"].append({"type": "rpa_error", "message": f"RPA の分が途中で止まりました: {str(e)[:200]}"})
+        return
+    for d in r.get("details") or []:
+        result["details"].append({**d, "engine": "rpa"})
+    for k in ("success", "failed", "skipped"):
+        result[k] += r.get(k) or 0
+    result["warnings"].extend(r.get("warnings") or [])
+    if r.get("stopped"):
+        result["stopped"] = True
+    if r.get("stop_reason"):
+        result["stop_reason"] = r["stop_reason"]
+
+
+def apply_with_engine(rpa_run, *, correction_sheet, month, headless, dry_run, limit=None, action_filter=None,
+                      business_type_filter=None, target_users=None, progress_callback=None, log=print,
+                      engines: dict | None = None, session=None, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """/api/apply の入口。旗が全部 rpa（既定）か、http に当たる利用者がいなければ rpa_run を今のまま呼ぶ"""
+    rpa_args = dict(correction_sheet=correction_sheet, month=month, headless=headless, dry_run=dry_run, limit=limit,
+                    action_filter=action_filter, business_type_filter=business_type_filter,
+                    target_users=target_users, progress_callback=progress_callback)
+    engines = engines or load_engine_config()
+    if all(engines.get(op, DEFAULT_ENGINE) != "http" for op in APPLY_ENGINE_OPS):
+        return rpa_run(**rpa_args)
+    corrections = filter_corrections(load_correction_sheet(correction_sheet), limit, action_filter,
+                                     business_type_filter, target_users)
+    http_users, rpa_rows = plan_routes(corrections, engines)
+    if not http_users:
+        return rpa_run(**rpa_args)
+    return run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, month=month, headless=headless,
+                           dry_run=dry_run, correction_sheet=correction_sheet, progress_callback=progress_callback,
+                           session=session, log=log, sleep=sleep, clock=clock)

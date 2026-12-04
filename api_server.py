@@ -1200,7 +1200,11 @@ def api_apply():
                     apply_progress["updated_at"] = datetime.now().isoformat()
 
             try:
-                result = run_auto_apply(
+                # 旗 engine.apply_*（既定 rpa＝今のまま run_auto_apply をそのまま呼ぶ）。
+                # http の行は lib/kaipoke_apply.py（段階 4）で先に送り、残りを run_auto_apply へ
+                from lib.kaipoke_apply import apply_with_engine
+                result = apply_with_engine(
+                    run_auto_apply,
                     correction_sheet=correction_sheet,
                     month=month,
                     headless=not headed,
@@ -1210,6 +1214,7 @@ def api_apply():
                     business_type_filter=business_type_filter,
                     target_users=target_users,
                     progress_callback=on_progress,
+                    log=add_log,
                 )
                 # 2026-08-21 (#8): 実行ログの尻尾を結果に添付 (失敗解析用)。
                 # エンジンの print は supervisor 経由で api.log へ入るため、
