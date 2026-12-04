@@ -948,14 +948,15 @@ def test_edit_m2_other_list_day_stops(tmp_path):
     assert e.value.reason == "display_helper_list_day_unexpected"
 
 
-def test_body_diff_guard_stops_on_other_field_change(tmp_path):
+def test_populate_end_time_only_end_fields_are_taken(tmp_path):
+    """画面は populateEstimationEndTime の返りで終了の欄だけ上書きする（12/4 の実地で、ほかの欄を
+    取り込むと事業所・予定/実績が空になり、曜日の印が false に変わった）。区分などは元のまま"""
     routes = _edit_routes()
-    changed = edit_json(est=("01", "01", "01"))["result"]  # 区分 3 がサーバーの返りで変わった
+    changed = edit_json(est=("01", "01", "01"))["result"]  # 返りの区分 3 は違う値
     routes["/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/"] = {"result": changed}
     p = _probe(FakeKaipoke(routes), tmp_path)
-    with pytest.raises(hp.StopProbe) as e:
-        p.run_step(0, {**EDIT_STEP, "set": {"start": "09:10", "end": "09:45"}})
-    assert e.value.reason == "body_changed_outside_edit" and e.value.detail == ["inPopupEstimate3"]
+    res = p.run_step(0, {**EDIT_STEP, "set": {"start": "09:10", "end": "09:45"}})
+    assert res["verdict"] == "check_ok_stopped_before_write"
 
 
 def test_body_diff_outside_helper():
@@ -1280,3 +1281,36 @@ def test_main_sets_umask_and_restores(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(hp.os, "umask", fake)
     _run_main(tmp_path, [{"op": "heartbeat"}], capsys, login=lambda p: None)
     assert calls[0] == 0o077 and len(calls) == 2  # 077 にして、終わったら元に戻す
+
+
+def test_list_day_day_only_uses_ym():
+    """12/4 の実地：doEditPopup の listDay は日だけ（["14"]）で返った"""
+    assert hp.format_list_day("14", "202612") == "2026/12/14"
+    assert hp.format_list_day("14") == ""
+    assert hp.check_list_day({"listDay": ["14"]}, "202612", 14) == "2026/12/14"
+    with pytest.raises(hp.StopProbe):
+        hp.check_list_day({"listDay": ["15"]}, "202612", 14)
+
+
+def test_merge_popup_result_keeps_fields_missing_in_update():
+    """12/4 の実地：populateEstimationEndTime の返りに無い欄を消さない"""
+    base = {"oneCompanyPlant": 195224, "planAchievementsDivision": "01", "selectedEndHour": 12}
+    got = hp.merge_popup_result(base, {"selectedEndHour": 13, "planAchievementsDivision": None})
+    assert got == {"oneCompanyPlant": 195224, "planAchievementsDivision": "01", "selectedEndHour": 13}
+
+
+def test_staff_fields_explicit_job_overrides_unset_default():
+    """12/4 の実地：既定の職種が -999 の職員がいる。明示した職種で送る"""
+    M = {"enableJobDivisionDropdown": True,
+         "jobDivisionList": [{"value": "-999"}, {"value": "03"}, {"value": "07"}],
+         "lsActDateDto": [{"chargeStaff1Id": "-999", "chargeStaff1JobDivision": "-999",
+                           "chargeStaff2Id": "-999", "chargeStaff2JobDivision": "-999",
+                           "chargeStaff3Id": "-999", "chargeStaff3JobDivision": "-999",
+                           "listCareHelper": [{"value": "-999", "defaultJobDivision": "-999"},
+                                              {"value": "4601519", "defaultJobDivision": "-999"}]}]}
+    got = dict(hp.staff_fields(M, "88", {(1, 1): ("4601519", "03")}))
+    assert got["chargeStaff1Id1"] == "4601519" and got["chargeStaff1JobDivision1"] == "03"
+    got = dict(hp.staff_fields(M, "88", {(1, 1): "4601519"}))
+    assert got["chargeStaff1JobDivision1"] == "-999"
+    assert hp.validate_step({"op": "add", "ym": "202612", "user_id": "1", "day": 1, "start": "10:00",
+                             "end": "10:35", "staff1_id": "2", "service_type": "x", "job_division": "05"})

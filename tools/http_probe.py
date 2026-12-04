@@ -485,6 +485,14 @@ def find_form(root: Node, form_id: str):
     return None
 
 
+def normalize_user_name(name: str) -> str:
+    """利用者のお名前を比べる形に：NFKC・空白を除く・括弧の注記を除く"""
+    import unicodedata
+    t = unicodedata.normalize("NFKC", str(name or ""))
+    t = re.sub(r"[（(][^）)]*[）)]", "", t)
+    return re.sub(r"\s+", "", t)
+
+
 def _option_list(sel: Node) -> list:
     out = []
     for o in sel.find_all(tag="option"):
@@ -744,10 +752,13 @@ def _pick(options: list, wanted, fallback_first=True):
     return options[0] if (options and fallback_first) else None
 
 
-def format_list_day(v) -> str:
-    """monthly.listDay の 1 つを 'YYYY/MM/DD' に（文字の日付・数字 8 桁・エポックのミリ秒に対応）"""
+def format_list_day(v, ym: str | None = None) -> str:
+    """monthly.listDay の 1 つを 'YYYY/MM/DD' に（文字の日付・数字 8 桁・エポックのミリ秒に対応）。
+    12/4 の実地で doEditPopup の listDay は日だけ（例 ["14"]）だった。そのときは ym（YYYYMM）で補う"""
     if v is None:
         return ""
+    if ym and re.fullmatch(r"\s*\d{1,2}\s*", str(v)) and 1 <= int(str(v)) <= 31:
+        return ymd_slash(ym, int(str(v)))
     if isinstance(v, (int, float)) and v > 10 ** 10:
         d = _dt.datetime.fromtimestamp(v / 1000, tz=_dt.timezone(_dt.timedelta(hours=9)))
         return d.strftime("%Y/%m/%d")
@@ -758,11 +769,11 @@ def format_list_day(v) -> str:
     return f"{int(m.group(1)):04d}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
 
 
-def list_day_str(monthly: dict) -> str:
+def list_day_str(monthly: dict, ym: str | None = None) -> str:
     days = (monthly or {}).get("listDay") or []
     if not isinstance(days, list):
         days = [days]
-    return ",".join(sorted(x for x in (format_list_day(d) for d in days) if x))
+    return ",".join(sorted(x for x in (format_list_day(d, ym) for d in days) if x))
 
 
 def ymd_slash(ym: str, day: int) -> str:
@@ -816,6 +827,9 @@ def staff_fields(monthly: dict, insurance_radio: str, overrides=None) -> list:
         for k in (1, 2, 3):
             idv = dto.get(f"chargeStaff{k}Id")
             new_id = overrides.get((i, k))
+            new_job = None
+            if isinstance(new_id, tuple):
+                new_id, new_job = new_id
             if new_id is None and not _is_unset(idv) and js_val(idv) not in helper_values:
                 raise StopProbe("staff_not_in_list", {"row": i, "k": k})
             if idv != "" and helper_values:
@@ -828,7 +842,9 @@ def staff_fields(monthly: dict, insurance_radio: str, overrides=None) -> list:
                 out.append((f"chargeStaff{k}Id{i}", val))
             jv = dto.get(f"chargeStaff{k}JobDivision")
             if new_id is not None:
-                jv = defaults.get(js_val(new_id), jv)
+                # 職種は明示（new_job）が先。無ければ職員の既定（defaultJobDivision）
+                # 12/4 の実地：既定が -999（未設定）の職員がいる。今の RPA も氏名→職種の表で入れている
+                jv = new_job if new_job else defaults.get(js_val(new_id), jv)
             if job_enabled and not _is_unset(jv) and js_val(jv) not in jobs:
                 raise StopProbe("job_division_not_in_list", {"row": i, "k": k})
             if job_enabled and jv != "" and jobs:
@@ -987,12 +1003,24 @@ def build_popup_body(static: dict, R: dict, M, *, mode: str, ym: str, user_id: s
     pairs.append(("planAchievementDivision", pad))
     if plan_radio:
         pairs.append(("inPopupPlanAchievementsDivision", plan_radio))
-    pairs.append(("listDayStr", list_day if list_day is not None else list_day_str(M)))
+    pairs.append(("listDayStr", list_day if list_day is not None else list_day_str(M, ym)))
     if M is not None:
         pairs += staff_fields(M, radio_insurance, staff_overrides)
     pairs += [("nameScreen", name_screen), ("idMonthlyDetails", id_detail), ("daySelected", day_selected),
               ("userId", static.get("userId", "")), ("isBoxSearch", static.get("isBoxSearch", "0"))]
     return pairs
+
+
+_END_TIME_KEYS = ("selectedEndHour", "selectedEndMinute1", "selectedEndMinute2")
+
+
+def merge_popup_result(base: dict, update: dict) -> dict:
+    """doEditPopup の result に、後の返り（populateEstimationEndTime など）の値を重ねる。null は重ねない"""
+    out = dict(base or {})
+    for k, v in (update or {}).items():
+        if v is not None:
+            out[k] = v
+    return out
 
 
 def current_from_popup(R: dict, M: dict) -> dict:
@@ -1053,7 +1081,7 @@ def check_display_helper_one_row(monthly: dict, lday: str) -> None:
     if n != 1:
         raise StopProbe("display_helper_rows_not_one", n)
     if (monthly or {}).get("listDay") not in (None, [], ""):
-        got = list_day_str(monthly)
+        got = list_day_str(monthly, lday[:4] + lday[5:7] if len(lday) >= 7 else None)
         if got != lday:
             raise StopProbe("display_helper_list_day_unexpected", {"want": lday, "got": got})
 
@@ -1084,7 +1112,7 @@ def body_diff_outside(base, body, allowed=()) -> list:
 
 def check_list_day(monthly: dict, ym: str, day: int) -> str:
     """doEditPopup の monthly.listDay が、行の日（1 日だけ）と同じか。同じなら listDayStr を返す"""
-    got = list_day_str(monthly)
+    got = list_day_str(monthly, ym)
     if got != ymd_slash(ym, day):
         raise StopProbe("list_day_unexpected", {"raw": (monthly or {}).get("listDay"), "formatted": got})
     return got
@@ -1153,7 +1181,7 @@ def csv_summary(body: bytes) -> dict:
 # plan の検査
 # =============================================================================
 
-_OPS = ("heartbeat", "export", "list", "edit", "add", "delete", "care_record", "event_add", "event_delete")
+_OPS = ("heartbeat", "export", "users", "list", "edit", "add", "delete", "care_record", "event_add", "event_delete")
 _WRITE_OPS = ("edit", "add", "delete", "care_record", "event_add", "event_delete")
 
 
@@ -1178,7 +1206,11 @@ def validate_step(st) -> list:
         _bad(not (isinstance(st.get("month"), str) and re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", st["month"])),
              "month は YYYY-MM", errs)
         _bad(st.get("division") not in ("plan", "actual"), "division は plan|actual", errs)
-    if op in ("list", "edit", "add", "delete"):
+    if op == "list":
+        _bad(not ym_ok(st.get("ym")), "ym は YYYYMM", errs)
+        _bad(not (digits(st.get("user_id")) or str(st.get("user_name") or "").strip()),
+             "user_id（数字）か user_name が要る", errs)
+    if op in ("edit", "add", "delete"):
         _bad(not ym_ok(st.get("ym")), "ym は YYYYMM", errs)
         _bad(not digits(st.get("user_id")), "user_id は数字", errs)
     if op in ("edit", "delete"):
@@ -1186,9 +1218,14 @@ def validate_step(st) -> list:
         _bad(not (digits(st.get("id_detail")) or st.get("id_detail") == "$last_added"),
              "id_detail は数字か $last_added", errs)
         _bad(not day_ok(st.get("day")), "day は 1〜31 の数", errs)
-        ex = _d(st.get("expect"))
-        _bad(not (normalize_hhmm(ex.get("start")) and normalize_hhmm(ex.get("end")) and digits(ex.get("staff1_id"))),
-             "expect {start, end, staff1_id} が要る", errs)
+        if st.get("expect") == "$current" and op == "edit":
+            # 確かめだけ（書き込まない）のときに限り、今の値をそのまま使う
+            _bad(st.get("commit") is True, "expect $current は確かめだけ（commit なし）のとき", errs)
+        else:
+            ex = _d(st.get("expect"))
+            _bad(not (normalize_hhmm(ex.get("start")) and normalize_hhmm(ex.get("end"))
+                      and digits(ex.get("staff1_id"))),
+                 "expect {start, end, staff1_id} が要る", errs)
     if op == "delete":
         _bad(st.get("division") != "01", "削除は予定（01）だけ", errs)
     if op == "edit":
@@ -1196,7 +1233,9 @@ def validate_step(st) -> list:
         if not isinstance(s, dict):
             return errs + ["set は {start?, end?, staff1_id?}"]
         _bad(not (set(s) & {"start", "end", "staff1_id"}), "set に start/end/staff1_id", errs)
-        _bad(set(s) - {"start", "end", "staff1_id"}, "set に知らない鍵", errs)
+        _bad(set(s) - {"start", "end", "staff1_id", "job_division"}, "set に知らない鍵", errs)
+        _bad("job_division" in s and s.get("job_division") not in ("03", "07"), "set.job_division は 03|07", errs)
+        _bad("job_division" in s and "staff1_id" not in s, "set.job_division は staff1_id と一緒に", errs)
         for k in ("start", "end"):
             _bad(k in s and not normalize_hhmm(s[k]), f"set.{k} は HH:MM", errs)
         _bad("staff1_id" in s and not digits(s.get("staff1_id")), "set.staff1_id は数字", errs)
@@ -1204,6 +1243,7 @@ def validate_step(st) -> list:
         _bad(not day_ok(st.get("day")), "day は 1〜31 の数", errs)
         _bad(not (normalize_hhmm(st.get("start")) and normalize_hhmm(st.get("end"))), "start/end は HH:MM", errs)
         _bad(not digits(st.get("staff1_id")), "staff1_id は数字", errs)
+        _bad("job_division" in st and st.get("job_division") not in ("03", "07"), "job_division は 03|07", errs)
         if "service_type" in st:
             _bad(not (isinstance(st.get("service_type"), str) and st["service_type"].strip()),
                  "service_type は空でない文字", errs)
@@ -1587,9 +1627,45 @@ class Probe:
         return {"ok": True, "export_mode": "direct", "sec": sec, **csv_summary(out_file.read_bytes()),
                 "file": out_file.name}
 
+    # ---- step: users ----------------------------------------------------------
+
+    def load_users(self) -> list:
+        """一覧の画面の利用者の選び（div#user_search select）から {id, name} を読む（読み取りだけ）"""
+        if getattr(self, "_users", None) is not None:
+            return self._users
+        def go():
+            _, html, _ = self.request("GET", LIST_ENTRY_URL, kind="page", what="list_entry")
+            return html
+        html = self.read_with_relogin(go)
+        root = parse_html(html)
+        box = next((n for n in root.iter() if n.attrs.get("id") == "user_search"), None)
+        sel = box.find_all(tag="select")[0] if box is not None and box.find_all(tag="select") else None
+        if sel is None:
+            raise StopProbe("user_select_missing")
+        users = [{"id": o["value"], "name": o["text"].strip()} for o in _option_list(sel)
+                 if re.fullmatch(r"\d+", str(o["value"] or ""))]
+        if not users:
+            raise StopProbe("user_select_empty")
+        self._users = users
+        return users
+
+    def resolve_user(self, name: str) -> str:
+        key = normalize_user_name(name)
+        hits = [u for u in self.load_users() if normalize_user_name(u["name"]) == key]
+        if len(hits) != 1:
+            raise StopProbe("user_not_unique", {"hits": len(hits)})
+        return hits[0]["id"]
+
+    def step_users(self, st):
+        users = self.load_users()
+        fp = self.save("users.json", users)
+        return {"ok": True, "count": len(users), "file": fp}
+
     # ---- step: list -----------------------------------------------------------
 
     def step_list(self, st):
+        if not st.get("user_id"):
+            st = {**st, "user_id": self.resolve_user(st["user_name"])}
         rows = self.load_list(st["ym"], st["user_id"])
         fp = self.save(f"list_{st['ym']}.json", {"popup_static": mask_pairs(self.popup_static.items()),
                                                  "rows": summarize_rows(rows)})
@@ -1619,7 +1695,12 @@ class Probe:
         R, M = j["result"], j.get("monthly") or {}
         self.save(f"{tag}_doEditPopup.json", j)
         cur = current_from_popup(R, M)
-        mism = expect_mismatch(st["expect"], cur)
+        if st["expect"] == "$current":
+            if commit:
+                raise StopProbe("expect_current_with_commit")
+            mism = []
+        else:
+            mism = expect_mismatch(st["expect"], cur)
         if mism:
             raise StopProbe("expect_mismatch", {"fields": mism, "current": cur})
         if cur["division"] != div:
@@ -1642,14 +1723,18 @@ class Probe:
         if want["staff1_id"] != cur["staff1_id"]:
             if helper_entry(M, want["staff1_id"]) is None:
                 raise StopProbe("staff_not_in_listCareHelper", "doEditPopup")
-            overrides[(1, 1)] = want["staff1_id"]
+            overrides[(1, 1)] = (want["staff1_id"], st["set"].get("job_division"))
         if want["start"] != cur["start"]:
             # 画面は開始を変えると populateEstimationEndTime を呼び、返りで欄を描き直す
             body0 = self.edit_base_body(row, R, M, times={"start": want["start"]}, list_day=lday)
             j2 = self.ajax_json(COMMON + "populateEstimationEndTime/", body0, what="populateEstimationEndTime")
             if not isinstance(j2, dict) or not isinstance(j2.get("result"), dict):
                 raise StopProbe("populate_end_time_failed")
-            R = j2["result"]
+            self.save(f"{tag}_populateEstimationEndTime.json", j2)
+            # 画面はこの返りで終了の時刻の欄だけを上書きする（仕様 §2 の 5）。ほかは元のまま
+            # （12/4 の実地：まるごと置き換えると inPopupOneCompany・planAchievementDivision が空になり 500、
+            #  重ねると曜日の印が全部 false に変わった）
+            R = merge_popup_result(R, {k: j2["result"].get(k) for k in _END_TIME_KEYS})
         times = {"start": want["start"], "end": want["end"]}
         body1 = self.edit_base_body(row, R, M, times=times, staff_overrides=overrides, list_day=lday)
         self.save(f"{tag}_body_displayHelper.json", mask_pairs(body1))
@@ -1672,7 +1757,9 @@ class Probe:
             raise StopProbe("body_changed_outside_edit", diff)
         want_job = None
         if overrides and "chargeStaff1JobDivision1" in got:
-            want_job = js_val(helper_entry(M2, want["staff1_id"]).get("defaultJobDivision"))
+            want_job = st["set"].get("job_division") or js_val(helper_entry(M2, want["staff1_id"]).get("defaultJobDivision"))
+            if want_job in ("", "-999"):
+                raise StopProbe("job_division_unset", {"hint": "set.job_division を 03|07 で"})
             if got["chargeStaff1JobDivision1"] != want_job:
                 raise StopProbe("job_division_not_default", {"got": got["chargeStaff1JobDivision1"], "want": want_job})
         self.checked_validate(body2, tag)
@@ -1810,7 +1897,8 @@ class Probe:
                             what="populateInsurance")
         if not isinstance(j1, dict) or not isinstance(j1.get("result"), dict):
             raise StopProbe("populate_insurance_failed")
-        R = j1["result"]
+        # 返りに無い欄（oneCompanyPlant・planAchievementsDivision・popupMode など）は doInitPopup の値のまま（12/4 の実地）
+        R = merge_popup_result(R, j1["result"])
         self.save(f"{tag}_populateInsurance.json", j1)
         if js_val(R.get("insuranceDivision")) not in ("88", ""):
             raise StopProbe("insurance_not_medical_after_populate", js_val(R.get("insuranceDivision")))
@@ -1830,7 +1918,7 @@ class Probe:
             jj = self.ajax_json(COMMON + "changeEstimation/", b, what=f"changeEstimation{i}")
             if not isinstance(jj, dict) or not isinstance(jj.get("result"), dict):
                 raise StopProbe("change_estimation_failed", i)
-            R = jj["result"]
+            R = merge_popup_result(R, jj["result"])
             got = js_val(((R.get("estimationDtoList") or [{}] * i)[i - 1] or {}).get("estimationSelected"))
             if got != val:
                 raise StopProbe("estimation_not_kept", {"slot": i, "want": val, "got": got})
@@ -1839,12 +1927,14 @@ class Probe:
                             what="populateEstimationEndTime")
         if not isinstance(je, dict) or not isinstance(je.get("result"), dict):
             raise StopProbe("populate_end_time_failed")
-        R = je["result"]
+        self.save(f"{tag}_populateEstimationEndTime.json", je)
+        R = merge_popup_result(R, {k: je["result"].get(k) for k in _END_TIME_KEYS})
         lday = ymd_slash(ym, day)
         base_flags = {f"inPopup{d}PlanFlag": js_val(R.get(k)) for d, k in zip(_DAYS, _FLAG_KEYS)}
         flags = week_flags_for_days(ym, [day], base_flags)
         times = {"start": start, "end": end}
         b1 = body(times=times, list_day=lday, flags=flags)
+        self.save(f"{tag}_body_displayHelper.json", mask_pairs(b1))
         dh = self.checked_display_helper(b1, tag)
         M2 = dh["monthly"]
         check_display_helper_one_row(M2, lday)
@@ -1860,10 +1950,15 @@ class Probe:
             if len(estimates) < 3 or estimates[2] != want_e3:
                 raise StopProbe("copy_from_grade_mismatch", {"estimate3": estimates[2] if len(estimates) >= 3 else None,
                                                              "staff_job": want_job, "want_estimate3": want_e3})
-        final = body(M=M2, times=times, list_day=lday, flags=flags, staff_overrides={(1, 1): staff})
+        if st.get("job_division"):
+            want_job = st["job_division"]
+        final = body(M=M2, times=times, list_day=lday, flags=flags,
+                     staff_overrides={(1, 1): (staff, st.get("job_division"))})
         got = dict(final)
         if got.get("chargeStaff1Id1") != staff:
             raise StopProbe("staff1_not_set", got.get("chargeStaff1Id1"))
+        if "chargeStaff1JobDivision1" in got and got["chargeStaff1JobDivision1"] in ("", "-999"):
+            raise StopProbe("job_division_unset", {"hint": "job_division を 03|07 で"})
         others = {k: v for k, v in staff_snapshot(final, exclude_staff1=True).items() if "Id" in k}
         if any(v != "-999" for v in others.values()):
             raise StopProbe("staff23_not_empty", others)
@@ -2135,7 +2230,7 @@ class Probe:
             raise StopProbe("init_form_not_found", "initPopupIndividualAdd（未観察）")
         ov, used = self._fill_candidates(init_ctrls, {
             "ym": (("serviceOfferYm", "serviceOfferYmPopup", "ym"), ym),
-            "day": (("serviceOfferDay", "day", "actDay", "dayPopup"), str(day)),
+            "day": (("enforcementDay", "serviceOfferDay", "day", "actDay", "dayPopup"), str(day)),
             "staff": (("staffMemberInternalId", "staffId", "staffMemberInternalIdPopup"), staff)})
         if set(used) != {"ym", "day", "staff"}:
             raise StopProbe("init_form_fields_unknown", {"found": used, "names": [c.get("name") for c in init_ctrls]})
@@ -2143,6 +2238,11 @@ class Probe:
         if tok is not None:
             ov["tokenValue"] = tok
             self.remember_token(tok)
+        # 画面の showIndividualAdd が入れる値（12/4 の実地：無いと 500）
+        names = {c.get("name") for c in init_ctrls}
+        for k, v in (("showPopupIndividual", "1"), ("type", "0"), ("isShowPopup", "1")):
+            if k in names:
+                ov[k] = v
         init_body = compose_static(init_ctrls, ov)
         _, popup_html, _ = self.request("POST", "/bizhnc/staffScheduleDaily/initIndividualPopup/", pairs=init_body,
                                         kind="ajax", what="initIndividualPopup")
@@ -2295,7 +2395,7 @@ class Probe:
         self.write_allowed_now = False
         self.write_allowed_paths = set()
         n_blocked = len(self.blocked)
-        res = fn(st) if op in ("heartbeat", "export", "list") else fn(st, tag)
+        res = fn(st) if op in ("heartbeat", "export", "users", "list") else fn(st, tag)
         if len(self.blocked) > n_blocked:
             # 画面が書き込みを送ろうとして止めた。step は成功に見えても、そのまま進めない
             raise StopProbe("route_blocked_write", self.blocked[n_blocked:])
