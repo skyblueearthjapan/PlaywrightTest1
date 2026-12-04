@@ -662,3 +662,30 @@ def test_runners_hold_the_session_open_for_the_whole_job():
     ka.run_actual_time_http([item()], MONTH, dry_run=True, session=ScopedSession(FakeConn(kpk)),
                             log=lambda *_: None, sleep=lambda s: None)
     assert events[0] == "open" and events[-1] == "close" and events.count("call") == 2
+
+
+def test_job_forgets_list_and_token_when_session_logged_in_again():
+    """レビューの指摘（12/5）：仕事と仕事の間に接続がログインし直したら、前の一覧と token を使わない"""
+    class Conn:
+        def read(self, op):
+            return op(self)
+
+    class Sess:
+        logins = 1
+
+        def status(self):
+            return {"logins": self.logins}
+
+        def call(self, fn, timeout=None):
+            return fn(Conn())
+
+    sess = Sess()
+    job = ka._Job(sess, sleep=lambda s: None, clock=lambda: 0.0)
+    job.t._list_html, job.t.popup_ctrls = "old-list", ["old"]
+    job.call(lambda conn: None)                       # 最初の 1 回は捨てない
+    assert job.t._list_html == "old-list"
+    job.call(lambda conn: None)                       # ログイン回数が同じなら捨てない
+    assert job.t._list_html == "old-list"
+    sess.logins = 2                                   # 合図の失敗などでログインし直した
+    job.call(lambda conn: None)
+    assert job.t._list_html is None and job.t.popup_ctrls is None

@@ -540,6 +540,7 @@ class _Job:
     def __init__(self, session, sleep, clock):
         self.sess = session
         self.t = Transport(sleep=sleep, clock=clock)
+        self._logins_seen = None
 
     def call(self, fn, timeout=ITEM_CALL_TIMEOUT_SEC):
         """fn(conn) を接続の専用のスレッドで動かす。送る前のセッション切れは、接続が 1 回だけログインし直して
@@ -548,12 +549,30 @@ class _Job:
 
         def op(conn):
             t.conn = conn
+            # 仕事と仕事の間に接続がログインし直していたら（合図の失敗・アカウントの切り替えなど）、
+            # 前のログインの一覧と token を使わない（レビューの指摘・12/5）
+            logins = self._logins()
+            if logins != self._logins_seen:
+                if self._logins_seen is not None:
+                    t.forget()
+                self._logins_seen = logins
             try:
                 return fn(conn)
             except SessionLost:
                 t.forget()
                 raise
+            finally:
+                # 仕事の中のログイン（最初のログイン・1 回のログインし直し）は、ここまでで数え終える
+                self._logins_seen = self._logins()
         return self.sess.call(lambda conn: conn.read(op), timeout=timeout)
+
+    def _logins(self):
+        if not hasattr(self.sess, "status"):  # 試験の作り物など、ログインを数えない接続
+            return None
+        try:
+            return self.sess.status().get("logins")
+        except Exception:  # noqa: BLE001（状態が読めなければ、毎回読み直す側に倒す）
+            return object()
 
 
 def _new_result(month, dry_run, items, with_care):
@@ -652,6 +671,8 @@ def _run_actual_time_http(items, month, dry_run, progress_callback, *, session, 
                     d = ate._detail(user, it, ST_ERROR, "verify_failed", message=f"{reason}（{UNKNOWN_ADVICE}）")
                     stopped, stop_note = True, "前の行が書いたか分からないため止めました"
                 else:
+                    # http の口の failed・exception は「送る前の失敗」（書いていない）。RPA の口の
+                    # error・exception とは扱いが違う（ACTUAL_TIME_EDIT_SPEC.md §http の口）
                     d = ate._detail(user, it, ST_FAILED, "exception", message=reason)
                     transport_failures += 1
                     if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:

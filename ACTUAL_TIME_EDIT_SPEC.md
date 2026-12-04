@@ -212,3 +212,16 @@
 | `verify_failed` | failed | 保存後に一覧で新しい時刻を確認できない／開き直せない・開き直した画面が合わない・確かめた後に戻れない（**保存済みの可能性あり**） |
 | `verify_other_field_changed` | failed | 保存後に開き直すと、時刻のほかの欄が保存前と違う（**保存済み**・`fields`・`form_diff` 付き・要目視） |
 | `exception` | error | 予期しない例外 |
+
+## http の口（engine.actual=http・2026-12-05 追加）
+
+`config/engine.json` の `engine.actual` が `http` のとき、実績の時刻は RPA の画面操作ではなく、ログインを保つ接続から直接送る（入力・返りの形は同じ）。理由のコードは上の一覧から選ぶが、次の 2 つは扱いが違う。
+
+| status / reason | RPA の口 | http の口 |
+|---|---|---|
+| `failed` / `exception` | （使わない） | **送る前の失敗**（通信の失敗など）。書いていないので、流し直してよい。2 回続いたら残りを止める |
+| `error` / `exception` | 予期しない例外（書いたか分からないことがある） | （使わない） |
+| `error` / `verify_failed` | 一覧で確かめられない | 登録を送った後の失敗すべて（セッション切れ・5xx・失敗の印・時間切れ）。書いたか分からない。その回の残りは止める |
+
+- 介護保険の行は http の口では送らず `failed` / `open_failed`（`message` に `insurance_not_supported`）。医療と介護が混ざる月は、旗を `rpa` にして流す。
+- 正典：CareFlow02 `docs/plans/kaipoke-rpa-full-replacement-design-2026-12-02.md` §13-3・§13-4。
