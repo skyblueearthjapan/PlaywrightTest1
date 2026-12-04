@@ -816,19 +816,35 @@ VPS側で `correction_data` をファイルに保存してから `run_auto_apply
 `apply_add`・`apply_date_change`。既定は `rpa`（今のまま `run_auto_apply()` をそのまま呼ぶ）。
 
 - 振り分けは利用者ごと。その利用者の予定の行が全部 http の対象（医療保険・1 人訪問・担当あり・請求区分の
-  変更なし・日と時刻が読める・追加と日の変更はサービス内容あり）で、旗が `http` のときだけ http で送る。
-  1 行でも外れれば、その利用者は全部 RPA。http の利用者を先に送り、残り（RPA の利用者・イベント）は後で
-  `run_auto_apply()` に 1 回で渡す。
+  変更なし・日と時刻が読める・追加と日の変更はサービス内容あり・精神の 30 分の追加と日の変更でない）で、
+  旗が `http` のときだけ http で送る。1 行でも外れれば、その利用者は全部 RPA。http の利用者を先に送り、
+  残り（RPA の利用者・イベント）は後で `run_auto_apply()` に 1 回で渡す。
+- 窓を開いてから対象外と分かった行（2 名訪問・固定の様式・保険・窓の行が 1 つでない・精神の 30 分の境を
+  またぐ時刻の変更）：その利用者にまだ何も書いていなければ、その利用者の行を全部 RPA へ回し、RPA の返りの
+  `details[]` に `message: rerouted_to_rpa: …` を付ける。もう書いていれば、その行は `failed`（理由は今の
+  まま、`message: http_not_supported: …`）。
 - 返りの形は同じ。`details[]` に `engine`（`http`／`rpa`）と、http の行は `message`（補足）を足す。
   `result.engine` は `http` か `http+rpa`。RPA の分が例外で止まったときは `result.rpa_error` と
-  `warnings[]`（`type: rpa_error`）を足し、RPA の分の行は `details[]` に載せない（結果が分からないため）。
+  `warnings[]`（`type: rpa_error`）を足し、RPA へ渡した行を全部 `status: error`（書いたか分からない）で
+  `details[]` に載せて `failed` に数える。理由は今のコード（追加・日の変更・イベント
+  `add_may_have_registered`、削除 `delete_not_verified`、変更 `register_failed`）、`message` は
+  `rpa_part_failed: <例外の種類>; 要目視`。RPA の返りに無い行も同じ（`message: rpa_part_failed:
+  not_in_result; 要目視`）。ただし止める合図で RPA が止まったとき（`stopped` で `stop_reason` なし）は、
+  今の RPA と同じく残りを載せない。
 - http の行の `status`：`failed` は送る前の失敗（書いていない）。`error` は書き込みを送った後に確かめられない
   （書いたか分からない・流し直さない）。`skipped`＋`reason: ""`＋`message: already_applied` は新しい姿の行が
-  もうある。**`user_not_found` は http では `failed`**（設計 §4 の表。RPA は `skipped`）。
+  もうある。`user_not_found` は RPA と同じく `skipped`（らく助の表示を変えないため）。
+- 担当を替える（追加も含む）のに本文に `chargeStaff1JobDivision1` が無ければ、送らずに `failed`
+  （`register_failed`、`message: job_division_field_missing`）。
 - 理由のコードは新しく作っていない（上の一覧と、RPA の `old_row_remains_ambiguous`・
-  `not_attempted_page_broken` を使う）。書いたか分からない行が出たら、そのジョブの残り（http・RPA とも）は
+  `not_attempted_page_broken` を使う）。書いたか分からない行が出たら、http の残りは
   `skipped`＋`not_attempted_page_broken` にして送らない（`result.stop_reason: write_unverified`）。
-  通信の失敗が 2 件続いたときも同じ（`stop_reason: page_broken`）。
+  RPA の分は、接続の仕事の時間切れ（`call_timeout`：接続がまだ書いているかもしれない）のときだけ同じく
+  送らない。ほかの「書いたか分からない」（返りの確かめの違い・送った後のセッション切れなど）は、接続の仕事が
+  終わっているので、RPA の分（ほかの利用者・イベント）は送る。通信の失敗が 2 件続いたときは、http・RPA とも
+  送らない（`stop_reason: page_broken`）。
+- 止める合図（`/api/stop`）は 1 件ごとと、RPA の分を呼ぶ直前に見る（`run_auto_apply()` は始めに合図を消す
+  ため）。合図があれば RPA の分は呼ばず、`details[]` にも載せない（`result.stopped: true`）。
 - `dry_run: true` の http の行は、カイポケの確認の段（`validateMonthlyService`、削除は
   `checkDeleteMonthlyShiftsFromPopup`）まで送って止め、通れば `success`。
 

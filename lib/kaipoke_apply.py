@@ -15,7 +15,7 @@
 
 RPA のままにする行（旗が http でも）：医療保険でない行（介護保険・業務種別が空・イベント）、2 名訪問の行
 （staff2_from/to がある）、請求区分の変更（grade_change）、担当なし（未割当・空）、日・時刻が読めない行、
-サービス内容が空の追加・日の変更、何も変わらない変更。
+サービス内容が空の追加・日の変更、何も変わらない変更、精神の 30 分（下の PSYCHIATRIC_30MIN_HTTP）。
 
 振り分けの決まり（同じジョブで http と RPA を混ぜる）
   - 利用者ごとに決める。その利用者の予定の行が全部 http に当たるときだけ、その利用者を http で送る。
@@ -28,10 +28,17 @@ RPA のままにする行（旗が http でも）：医療保険でない行（�
 止める決まり（書き込みは流し直さない）
   - 送る前の失敗は failed（書いていない）。ふつうの 1 件の失敗では止めない。
   - 登録・削除を送った後に確かめられない（時間切れ・返りの失敗の印・セッション切れ・一覧の読み直しの違い）は
-    error（書いたか分からない）。そのジョブの残りは送らない（http の残りも RPA の分も
-    skipped・not_attempted_page_broken にする）。段階 3 と同じく、分からない状態のまま書き足さないため。
+    error（書いたか分からない）。http の残りは送らない（skipped・not_attempted_page_broken）。
+    接続の仕事の時間切れ（call_timeout）だけは、接続がまだ書いているかもしれないので RPA の分も送らない。
+    ほかの「分からない」は接続の仕事が終わっているので、RPA の分（ほかの利用者）は送る。
+  - 窓を開いてから直接の送信の対象外と分かった行（2 名訪問・固定の様式・保険・窓の行が 1 つでない・
+    精神の 30 分の境）は、その利用者にまだ何も書いていなければ、その利用者の行を全部 RPA へ回す
+    （details は RPA の返りに message「rerouted_to_rpa: …」を付ける）。もう書いていれば、その行は
+    failed（message「http_not_supported: …」）。
+  - RPA の分が例外で止まった・返りに無い行は error（書いたか分からない・要目視）にする。
   - 通信の失敗（送る前）が 2 件続いたら止める（今の RPA の「利用者の選択が 2 人続けて失敗」と同じ扱い）。
-  - 止める合図（/api/stop）は 1 件の区切りで見る。残りは今の RPA と同じく details に載せない。
+  - 止める合図（/api/stop）は 1 件の区切りと、RPA の分を呼ぶ直前に見る（run_auto_apply は始めに合図を
+    消すため）。残りは今の RPA と同じく details に載せない。
 
 試し（dry_run）：validateMonthlyService（削除は checkDeleteMonthlyShiftsFromPopup）まで送って止める。
 返りの形は今の run_auto_apply と同じ（details[] の鍵・status・reason のコード）。details に engine を足す。
@@ -74,6 +81,10 @@ _TRANSPORT_STOPS = {"http_status", "json_unreadable", "list_form_missing", "popu
 _QUAL_CODE = {"看護師": "03", "准看護師": "07"}
 _JOB_LABEL_KEYS = ("name", "text", "label", "jobDivisionName", "nameJobDivision")
 
+# 精神の 30 分の追加・日の変更（本文が 51 欄になり inPopupEstimationTimeDivision が付く）は、実地で
+# 確かめていないので直接送らない（その利用者は RPA）。実地で確かめたら True にする。
+PSYCHIATRIC_30MIN_HTTP = False
+
 
 class ApplyTransport(ka.Transport):
     """段階 4 の送り先（追加・削除の流れ）まで許す Transport"""
@@ -87,6 +98,13 @@ class _Fail(Exception):
         super().__init__(message or reason or "")
         self.reason = reason
         self.message = message
+
+
+class _Unsupported(_Fail):
+    """窓を開いてから直接の送信の対象外と分かった（書いていない）。その利用者を RPA へ回せるかは呼び手が決める"""
+
+    def __init__(self, message):
+        super().__init__(None, message)
 
 
 def _out(o, reason=None, message="", **kw):
@@ -110,6 +128,16 @@ def _day_ok(d) -> bool:
 # 振り分け
 # =============================================================================
 
+def _psychiatric_30min(service_type, start, end) -> bool:
+    """精神（区分 1 が 02・区分 2 が 01/03）で 30 分ちょうど＝本文に inPopupEstimationTimeDivision が付く場合"""
+    st = (service_type or "").strip()
+    if not st:
+        return False
+    sel = aa.resolve_medical_selects(st)
+    return (sel["estimate1"] == "02" and sel["estimate2"] in ("01", "03")
+            and kp.minutes_between(start, end) == 30)
+
+
 def classify(c) -> str | None:
     """1 行が直接の送信の対象なら旗の名前、RPA のままなら None"""
     if c.business_type != MEDICAL or c.grade_change:
@@ -121,6 +149,13 @@ def classify(c) -> str | None:
     service = bool((c.service_type or "").strip())
     if c.action == "delete":
         return "apply_delete" if old_ok else None
+    if c.action in ("add", "date_change") and not PSYCHIATRIC_30MIN_HTTP:
+        if _psychiatric_30min(c.service_type, c.start_time_to, c.end_time_to):
+            return None
+        # 日の変更は、足せなければ元の行を足し直す（service_type_from と元の時刻）
+        if c.action == "date_change" and _psychiatric_30min(c.service_type_from or c.service_type,
+                                                             c.start_time_from, c.end_time_from):
+            return None
     if c.action == "add":
         return "apply_add" if new_ok and service else None
     if c.action == "date_change":
@@ -231,27 +266,27 @@ def _open_checked(t, entry, start, end):
     """行の窓を開き、一覧で選んだ行と同じか・直接送ってよい行かを確かめる（http_probe の step_edit の守り）"""
     row = entry["row"]
     if row["insurance"] != "88":
-        raise _Fail(None, f"insurance_not_supported:{row['insurance']}")
+        raise _Unsupported(f"insurance_not_supported:{row['insurance']}")
     j = t.open_edit(row)
     R, M = j["result"], j.get("monthly") or {}
     cur = kp.current_from_popup(R, M)
     if cur["division"] != "01":
         raise _Fail(None, f"division_mismatch:{cur['division']}")
     if kp.js_val(R.get("insuranceDivision")) not in ("88",):
-        raise _Fail(None, f"insurance_not_supported:{kp.js_val(R.get('insuranceDivision'))}")
+        raise _Unsupported(f"insurance_not_supported:{kp.js_val(R.get('insuranceDivision'))}")
     ids = entry.get("staff_ids") or []
     if (cur["start"], cur["end"]) != (start, end) or (ids and ids[0] and ids[0] != cur["staff1_id"]):
         raise _Fail(None, "dialog_mismatch")
     if kp.js_val(R.get("fixedFormMedical")) == "1":
-        raise _Fail(None, "fixed_form_medical")
+        raise _Unsupported("fixed_form_medical")
     if cur["rows"] != 1:
-        raise _Fail(None, f"popup_rows_not_one:{cur['rows']}")
+        raise _Unsupported(f"popup_rows_not_one:{cur['rows']}")
     lday = kp.check_list_day(M, row["ym"], row["day"])
     raw = kp.raw_staff_snapshot(M)
     if raw["chargeStaff1Id"] == "-999":
         raise _Fail(None, "staff1_unset")
     if raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999":
-        raise _Fail(None, "two_person_row（2 名訪問の行は RPA で送ります）")
+        raise _Unsupported("two_person_row（2 名訪問の行は RPA で送ります）")
     return R, M, cur, lday, raw
 
 
@@ -336,12 +371,17 @@ def edit_op(t, ym, uid, c, dry_run):
         allowed |= {"chargeStaff1Id1", "chargeStaff1JobDivision1"}
     diff = kp.body_diff_outside(base, body2, allowed)
     if diff:
+        if "inPopupEstimationTimeDivision" in diff:
+            # 精神の 30 分の境をまたぐ時刻の変更（実地で確かめていない形）→ RPA へ回す
+            raise _Unsupported(f"body_changed_outside_edit:{','.join(diff)}")
         raise _Fail(None, f"body_changed_outside_edit:{','.join(diff)}")
     sh, sm1, sm2 = kp.split_hhmm(want["start"])
     eh, em1, em2 = kp.split_hhmm(want["end"])
     if [got.get(k) for k in kp._TIME_FIELDS] != [sh, sm1, sm2, eh, em1, em2]:
         raise _Fail(None, "time_set_failed")
-    if overrides and "chargeStaff1JobDivision1" in got and got["chargeStaff1JobDivision1"] != want_job:
+    if overrides and "chargeStaff1JobDivision1" not in got:
+        raise _Fail("register_failed", "job_division_field_missing")  # 職種を送れないまま担当を替えない
+    if overrides and got["chargeStaff1JobDivision1"] != want_job:
         raise _Fail(None, f"job_division_not_set:{got['chargeStaff1JobDivision1']}")
     _validate(t, body2)
     if dry_run:
@@ -471,7 +511,9 @@ def add_op(t, ym, uid, day, start, end, staff_name, service_type, dry_run, check
     got = dict(final)
     if got.get("chargeStaff1Id1") != staff:
         raise _Fail(None, "staff1_not_set")
-    if "chargeStaff1JobDivision1" in got and got["chargeStaff1JobDivision1"] != want_job:
+    if "chargeStaff1JobDivision1" not in got:
+        raise _Fail("register_failed", "job_division_field_missing")  # 職種を送れないまま担当を入れない
+    if got["chargeStaff1JobDivision1"] != want_job:
         raise _Fail(None, "job_division_not_set")
     others = {k: v for k, v in kp.staff_snapshot(final, exclude_staff1=True).items() if "Id" in k}
     if any(v != "-999" for v in others.values()):
@@ -577,6 +619,8 @@ def exists_op(t, ym, uid, day, start, end, staff_name):
 def _guard(fn, t):
     try:
         return fn(t)
+    except _Unsupported as e:
+        return _out("unsupported", None, e.message)
     except _Fail as e:
         return _out("fail", e.reason, e.message)
     except kp.PopupStop as e:
@@ -587,15 +631,24 @@ def _guard(fn, t):
 
 def _step(job, fn):
     """1 つの段を接続のスレッドで動かす。返り (結果, 合図)。合図は None・"unknown"（書いたか分からない）・
-    "transport"（送る前の通信の失敗）"""
+    "timeout"（接続の仕事の時間切れ＝接続がまだ書いているかもしれない）・"transport"（送る前の通信の失敗）・
+    "unsupported"（窓を開いてから対象外と分かった。結果は fail・message は http_not_supported: …）。
+    job.user_wrote は、その利用者に書き込みを送ったか（呼び手が利用者ごとに False にする）"""
     job.t.write_sent = False
     try:
         out = job.call(lambda conn: _guard(fn, job.t))
     except Exception as e:  # noqa: BLE001
+        job.user_wrote = getattr(job, "user_wrote", False) or job.t.write_sent
         reason = ka._summary(e) if isinstance(e, kp.PopupStop) else _reason(e)
-        if job.t.write_sent or reason == "call_timeout":
+        if reason == "call_timeout":
+            return _out("unknown", message=reason), "timeout"
+        if job.t.write_sent:
             return _out("unknown", message=reason), "unknown"
         return _out("fail", None, f"exception:{reason}"), "transport"
+    job.user_wrote = getattr(job, "user_wrote", False) or job.t.write_sent
+    if out["o"] == "unsupported":
+        job.unsupported_why = out["message"]
+        return _out("fail", None, f"http_not_supported: {out['message']}"), "unsupported"
     return out, ("unknown" if out["o"] == "unknown" else None)
 
 
@@ -699,13 +752,17 @@ def move(job, ym, uid, user, c, dry_run):
 # ジョブ
 # =============================================================================
 
-def _rpa_skip_detail(c, reason):
-    """RPA へ渡さなかった行（今の run_auto_apply の飛ばしと同じ形）"""
+def _rpa_skip_detail(c, reason, status="skipped", message=""):
+    """RPA の分の行（今の run_auto_apply の details と同じ形）"""
     if c.is_event():
-        return {"staff": c.staff1_to, "date": c.date_to, "action": "event_add", "business_type": c.business_type,
-                "status": "skipped", "reason": reason, "engine": "rpa"}
-    return {"user": c.user_name, "date": c.date_from or c.date_to, "action": c.action,
-            "business_type": c.business_type, "status": "skipped", "reason": reason, "engine": "rpa"}
+        d = {"staff": c.staff1_to, "date": c.date_to, "action": "event_add", "business_type": c.business_type,
+             "status": status, "reason": reason, "engine": "rpa"}
+    else:
+        d = {"user": c.user_name, "date": c.date_from or c.date_to, "action": c.action,
+             "business_type": c.business_type, "status": status, "reason": reason, "engine": "rpa"}
+    if message:
+        d["message"] = message
+    return d
 
 
 def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headless, dry_run, correction_sheet,
@@ -725,13 +782,23 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                                "current_name": name, "success": result["success"], "failed": result["failed"],
                                "skipped": result["skipped"]})
 
+    def _key(d):
+        return {"success": "success", "skipped": "skipped"}.get(d["status"], "failed")  # error も failed に数える
+
     def record(d, phase="phase1"):
         nonlocal processed
         result["details"].append(d)
-        key = {"success": "success", "skipped": "skipped"}.get(d["status"], "failed")  # error も failed に数える
-        result[key] += 1
+        result[_key(d)] += 1
         processed += 1
         progress(phase, d.get("user") or d.get("staff") or "")
+
+    def unrecord(from_index):
+        """RPA へ回す利用者の、もう載せた行を外す（どれも書いていない）"""
+        nonlocal processed
+        for d in result["details"][from_index:]:
+            result[_key(d)] -= 1
+            processed -= 1
+        del result["details"][from_index:]
 
     progress("initializing", "")
     n_http = sum(len(cs) for _, cs in http_users)
@@ -739,6 +806,11 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
     sess = session or get_session()
     ym = month.replace("-", "")
     stop = None  # None・"stopped"（止める合図）・"page_broken"・"write_unverified"
+    # RPA の分も送らないか。通信の失敗が続いた・接続の仕事の時間切れ（接続がまだ書いているかもしれない）のとき。
+    # ほかの「書いたか分からない」（確かめの違い・送った後のセッション切れ）は、http の残りだけ止め、
+    # 接続の仕事は終わっているので RPA の分（ほかの利用者）は送る（GAS_APPLY_COMPLETION_SPEC.md §9-4）
+    hold_rpa = False
+    rerouted = {}  # 利用者 → 理由（窓を開いてから対象外と分かり、何も書く前に RPA へ回した）
     with ka._job_scope(sess):
         job = ka._Job(sess, sleep, clock)
         job.t = ApplyTransport(sleep=sleep, clock=clock)
@@ -757,8 +829,10 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
             uid, note = ka.resolve_user(users, user)
             if not uid:
                 for c, _ in items:
-                    record(_detail(user, c, "failed", "user_not_found", note or ""))
+                    record(_detail(user, c, "skipped", "user_not_found", note or ""))  # 今の RPA と同じ skipped
                 continue
+            job.user_wrote = False
+            first = len(result["details"])
             for c, kind in items:
                 if stop is None and is_stop_requested():
                     stop = "stopped"
@@ -768,33 +842,49 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                     record({**_detail(user, c, "skipped", NOT_ATTEMPTED), "message": _stop_note(stop)})
                     continue
                 d, sig = apply_one(job, ym, uid, user, c, kind, dry_run)
+                if sig == "unsupported" and not job.user_wrote:
+                    unrecord(first)
+                    rerouted[user] = job.unsupported_why
+                    log(f"apply(http): {c.action}/{kind} は直接送れない行でした。この利用者は RPA で送ります")
+                    break
                 record(d)
                 log(f"apply(http): {c.action}/{kind} → {d['status']} {d.get('reason') or ''}")
-                if sig == "unknown":
+                if sig in ("unknown", "timeout"):
                     stop = "write_unverified"
-                    log("apply(http): 書いたか分からない行があるので、このジョブの残りは送りません")
+                    hold_rpa = hold_rpa or sig == "timeout"
+                    log("apply(http): 書いたか分からない行があるので、http の残りは送りません"
+                        + ("（時間切れのため RPA の分も送りません）" if sig == "timeout" else ""))
                 elif sig == "transport":
                     transport_failures += 1
                     if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:
                         stop = "page_broken"
+                        hold_rpa = True
                         log(f"apply(http): 通信の失敗が {transport_failures} 回続いたので止めます")
                 else:
                     transport_failures = 0
 
+    rpa_ids = {id(c) for c in rpa_rows}
+    rpa_rows = [c for c in corrections if id(c) in rpa_ids or (c.is_schedule() and c.user_name in rerouted)]
+    if rerouted:
+        result["engine"] = "http+rpa"
+    # run_auto_apply は始めに止める合図を消すので、呼ぶ前にもう一度見る（最後の http の行の間の合図を失わない）
+    if rpa_rows and stop is None and is_stop_requested():
+        stop = "stopped"
+    signal = stop == "stopped" or (rpa_rows and is_stop_requested())
     if stop:
         result["stopped"] = True
         if stop != "stopped":
             result["stop_reason"] = stop
-    if rpa_rows and stop == "stopped":
-        pass  # 止める合図：RPA の分は送らない（今の RPA と同じく details に載せない）
-    elif rpa_rows and stop:
+    if rpa_rows and signal:
+        result["stopped"] = True  # 止める合図：RPA の分は送らない（今の RPA と同じく details に載せない）
+    elif rpa_rows and hold_rpa:
         for c in rpa_rows:
             if c.is_schedule() or (c.is_event() and c.action == "add"):
-                record({**_rpa_skip_detail(c, NOT_ATTEMPTED), "message": _stop_note(stop)})
+                record(_rpa_skip_detail(c, NOT_ATTEMPTED, message=_stop_note(stop)))
     elif rpa_rows:
         _run_rpa_part(rpa_run, rpa_rows, result, month=month, headless=headless, dry_run=dry_run,
                       correction_sheet=correction_sheet, progress_callback=progress_callback,
-                      offset=lambda: processed, total=len(corrections), log=log)
+                      offset=lambda: processed, total=len(corrections), log=log, rerouted=rerouted)
     result["execution_time_sec"] = round(time.time() - start_ts, 1)
     result["completed_at"] = _dt.datetime.now().isoformat()
     log(f"apply(http): 完了 success={result['success']} failed={result['failed']} skipped={result['skipped']}")
@@ -806,32 +896,75 @@ def _stop_note(stop):
             "page_broken": "通信の失敗が続いたため送っていません"}.get(stop, "")
 
 
+# RPA の分の行が書いたか分からないときの理由（今の「書いたか分からない」のコードを使う）
+_RPA_UNKNOWN_REASON = {"add": "add_may_have_registered", "date_change": "add_may_have_registered",
+                       "delete": "delete_not_verified", "edit": "register_failed"}
+
+
+def _rpa_row_key(c):
+    if c.is_event():
+        return ("e", c.staff1_to, c.date_to)
+    return ("u", c.user_name, c.date_from or c.date_to, c.action)
+
+
+def _rpa_detail_key(d):
+    if d.get("action") == "event_add":
+        return ("e", d.get("staff"), d.get("date"))
+    return ("u", d.get("user"), d.get("date"), d.get("action"))
+
+
 def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction_sheet, progress_callback,
-                  offset, total, log):
-    """残りの行を今の run_auto_apply に 1 回で渡す（絞り込みは済んでいるので、引数の絞り込みは渡さない）"""
+                  offset, total, log, rerouted=None):
+    """残りの行を今の run_auto_apply に 1 回で渡す（絞り込みは済んでいるので、引数の絞り込みは渡さない）
+
+    RPA の分が例外で止まった・返りに無い行は、書いたか分からないので error（要目視）にして数える
+    （らく助が通知する）。ただし止める合図で止まったとき（stopped で stop_reason なし）は、今の RPA と同じく
+    残りを載せない。rerouted（利用者 → 理由）の行には message「rerouted_to_rpa: …」を付ける。
+    """
+    rerouted = rerouted or {}
     sheet = Path(correction_sheet).with_name("correction_sheet_rpa_part.json")
     sheet.parent.mkdir(parents=True, exist_ok=True)
     sheet.write_text(json.dumps({"corrections": [dataclasses.asdict(c) for c in rows]}, ensure_ascii=False,
                                 indent=2), encoding="utf-8")
     base = {k: result[k] for k in ("success", "failed", "skipped")}
     done = offset()
+    sent = [c for c in rows if c.is_schedule() or (c.is_event() and c.action == "add")]  # RPA が details に載せる行
 
     def on_progress(p):
         if progress_callback:
             progress_callback({**p, "processed": done + (p.get("processed") or 0), "total": total,
                                **{k: base[k] + (p.get(k) or 0) for k in base}})
+
+    def note(d):
+        why = rerouted.get(d.get("user")) if d.get("action") != "event_add" else None
+        if why:
+            d["message"] = f"rerouted_to_rpa: {why}" + (f"; {d['message']}" if d.get("message") else "")
+        return d
+
+    def unknown_rows(cs, what):
+        for c in cs:
+            action = "add" if c.is_event() else c.action
+            result["details"].append(note(_rpa_skip_detail(
+                c, _RPA_UNKNOWN_REASON.get(action, "register_failed"), status="error",
+                message=f"rpa_part_failed: {what}; 要目視")))
+            result["failed"] += 1
+
     log(f"apply: 残りの {len(rows)}件を RPA で送ります")
     try:
         r = rpa_run(correction_sheet=str(sheet), month=month, headless=headless, dry_run=dry_run,
                     progress_callback=on_progress) or {}
     except Exception as e:  # noqa: BLE001
-        # RPA の分は結果が分からない。details に載せない（らく助は「結果が返らなかった＝要目視」にする）
+        # RPA の分は結果が分からない。送った行を全部 error（要目視）にする
         log(f"apply: RPA の分が止まりました（{type(e).__name__}）")
         result["rpa_error"] = str(e)[:300]
         result["warnings"].append({"type": "rpa_error", "message": f"RPA の分が途中で止まりました: {str(e)[:200]}"})
+        unknown_rows(sent, type(e).__name__)
         return
+    got = {}
     for d in r.get("details") or []:
-        result["details"].append({**d, "engine": "rpa"})
+        result["details"].append(note({**d, "engine": "rpa"}))
+        k = _rpa_detail_key(d)
+        got[k] = got.get(k, 0) + 1
     for k in ("success", "failed", "skipped"):
         result[k] += r.get(k) or 0
     result["warnings"].extend(r.get("warnings") or [])
@@ -839,6 +972,18 @@ def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction
         result["stopped"] = True
     if r.get("stop_reason"):
         result["stop_reason"] = r["stop_reason"]
+    if r.get("stopped") and not r.get("stop_reason"):
+        return  # 止める合図：残りは載せない（今の RPA と同じ）
+    missing = []
+    for c in sent:
+        k = _rpa_row_key(c)
+        if got.get(k):
+            got[k] -= 1
+        else:
+            missing.append(c)
+    if missing:
+        log(f"apply: RPA の返りに無い行が {len(missing)}件あります（要目視）")
+        unknown_rows(missing, "not_in_result")
 
 
 def apply_with_engine(rpa_run, *, correction_sheet, month, headless, dry_run, limit=None, action_filter=None,

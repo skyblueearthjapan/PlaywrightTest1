@@ -344,11 +344,75 @@ def test_edit_dry_run_stops_at_validate(tmp_path):
     assert paths(kpk)[-1] == VALIDATE and REGIS not in paths(kpk)
 
 
-def test_edit_two_person_row_found_in_popup_is_not_sent(tmp_path):
-    kpk = FakeKaipoke(edit_routes(first=ej(two_person=True)))
+def test_edit_two_person_row_found_in_popup_reroutes_user_to_rpa(tmp_path):
+    """窓を開いてから 2 名訪問と分かった。その利用者にまだ何も書いていないので、利用者の行を全部 RPA へ回す"""
+    before = page_html([plan_row("5001", 5, "09:00 ～ 09:35"), plan_row("5002", 6, "09:00 ～ 09:35")])
+    kpk = FakeKaipoke(edit_routes(before=before, first=ej(two_person=True)))
+    first = staff_edit(date_from="4", date_to="4")  # 先の行は entry_not_found（書いていない）
+    second = staff_edit()
+    other = staff_edit(user_name="山田太郎", business_type="介護保険")
+    res, rpa, _ = run(tmp_path, kpk, [first, second, other])
+    assert REGIS not in paths(kpk)
+    (call,) = rpa.calls
+    assert [(c["user_name"], c["date_from"]) for c in call["sheet"]["corrections"]] == [
+        ("青栁あい", "4"), ("青栁あい", "5"), ("山田太郎", "5")]
+    d = res["details"]
+    assert [x["engine"] for x in d] == ["rpa"] * 3 and [x["status"] for x in d] == ["success"] * 3
+    assert d[0]["message"].startswith("rerouted_to_rpa: two_person_row") and "message" not in d[2]
+    assert (res["success"], res["failed"], res["skipped"], res["engine"]) == (3, 0, 0, "http+rpa")
+
+
+def test_unsupported_after_write_for_same_user_fails_the_row(tmp_path):
+    """同じ利用者にもう書いたあとで対象外と分かったら、その行は failed（http_not_supported）"""
+    before = page_html([plan_row("5001", 5, "09:00 ～ 09:35"), plan_row("5003", 6, "09:00 ～ 09:35")])
+    after = page_html([plan_row("5002", 5, "09:00 ～ 09:35", staff=("203",)), plan_row("5003", 6, "09:00 ～ 09:35")],
+                      token="b" * 40)
+    r = edit_routes(before=before, after=after)
+    r[EDIT] = [ej(), ej(staff1="203"), ej(two_person=True, day="6")]
+    kpk = FakeKaipoke(r)
+    res, rpa, _ = run(tmp_path, kpk, [staff_edit(), staff_edit(date_from="6", date_to="6")])
+    d = res["details"]
+    assert [(x["status"], x["engine"]) for x in d] == [("success", "http"), ("failed", "http")]
+    assert d[1]["reason"] == "register_failed" and d[1]["message"].startswith("http_not_supported: two_person_row")
+    assert len(sent(kpk, REGIS)) == 1 and not rpa.calls
+
+
+def test_psychiatric_30min_body_change_on_edit_is_rerouted(tmp_path):
+    """時刻の変更で精神の 30 分の境をまたぎ、本文に inPopupEstimationTimeDivision が増える → RPA へ回す"""
+    j = ej(est=("02", "01", "01"))
+    kpk = FakeKaipoke(edit_routes(first=j))
+    res, rpa, _ = run(tmp_path, kpk, [corr(start_time_to="09:00", end_time_to="09:30")])
+    assert REGIS not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: body_changed_outside_edit")
+    assert "inPopupEstimationTimeDivision" in res["details"][0]["message"]
+
+
+def test_psychiatric_30min_add_and_date_change_stay_on_rpa(monkeypatch):
+    psy = dict(service_type="精神基本療養費Ⅰ・正看", start_time_to="10:00", end_time_to="10:30")
+    assert kap.classify(add_corr(**psy)) is None
+    assert kap.classify(add_corr(**dict(psy, end_time_to="10:40"))) == "apply_add"
+    assert kap.classify(add_corr(service_type="基本療養費Ⅰ・正看", start_time_to="10:00", end_time_to="10:30")) \
+        == "apply_add"
+    assert kap.classify(corr(action="date_change", date_to="6", end_time_to="09:30")) is None
+    # 元の行を足し直すときに 30 分になる日の変更も RPA
+    assert kap.classify(corr(action="date_change", date_to="6", end_time_from="09:30")) is None
+    monkeypatch.setattr(kap, "PSYCHIATRIC_30MIN_HTTP", True)
+    assert kap.classify(add_corr(**psy)) == "apply_add"
+
+
+def test_job_division_field_missing_is_not_sent(tmp_path, monkeypatch):
+    """担当を替えるのに本文に chargeStaff1JobDivision1 が無ければ送らない"""
+    real = kp.staff_fields
+    monkeypatch.setattr(kp, "staff_fields",
+                        lambda *a, **k: [(n, v) for n, v in real(*a, **k) if n != "chargeStaff1JobDivision1"])
+    kpk = FakeKaipoke(edit_routes())
     res, _, _ = run(tmp_path, kpk, [staff_edit()])
     d = res["details"][0]
-    assert (d["status"], d["reason"]) == ("failed", "register_failed") and "two_person_row" in d["message"]
+    assert (d["status"], d["reason"], d["message"]) == ("failed", "register_failed", "job_division_field_missing")
+    kpk = FakeKaipoke(add_routes())
+    res, _, _ = run(tmp_path, kpk, [add_corr()])
+    d = res["details"][0]
+    assert (d["status"], d["reason"], d["message"]) == ("failed", "register_failed", "job_division_field_missing")
     assert REGIS not in paths(kpk)
 
 
@@ -398,17 +462,19 @@ def test_edit_entry_not_found_and_ambiguous(tmp_path):
     assert (d["reason"], d["message"]) == ("entry_not_found", "ambiguous_entry") and EDIT not in paths(kpk)
 
 
-def test_user_not_found_is_failed(tmp_path):
+def test_user_not_found_is_skipped_like_rpa(tmp_path):
     kpk = FakeKaipoke(edit_routes())
     res, _, _ = run(tmp_path, kpk, [staff_edit(user_name="居ない人")])
-    assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("failed", "user_not_found")
+    assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("skipped", "user_not_found")
+    assert (res["failed"], res["skipped"]) == (0, 1)
 
 
 # -----------------------------------------------------------------------------
 # 送った後の失敗：error・流し直さない・残りを送らない
 # -----------------------------------------------------------------------------
 
-def test_write_then_verify_failure_is_error_and_stops_the_rest(tmp_path):
+def test_write_then_verify_failure_is_error_and_stops_the_rest_of_http(tmp_path):
+    """確かめの違い（接続の仕事は終わっている）：http の残りは送らず、RPA の分（ほかの利用者）は送る"""
     kpk = FakeKaipoke(edit_routes(after=BEFORE))  # 登録の返りに新しい姿の行が無い
     cs = [staff_edit(), corr(action="delete", date_from="9", date_to="9"),
           staff_edit(user_name="佐藤花子"), staff_edit(user_name="山田太郎", business_type="介護保険")]
@@ -418,11 +484,13 @@ def test_write_then_verify_failure_is_error_and_stops_the_rest(tmp_path):
     assert d[0]["message"].startswith("verify_failed:new_row_not_unique")
     assert [x["action"] for x in d] == ["edit", "delete", "edit", "edit"]
     assert d[0]["date"] == "5" and d[1]["date"] == "9"  # 利用者の中は日付の順
-    assert [(x["status"], x["reason"]) for x in d[1:]] == [("skipped", "not_attempted_page_broken")] * 3
-    assert d[3]["engine"] == "rpa" and not rpa.calls  # RPA の分も送らない
+    assert [(x["status"], x["reason"]) for x in d[1:3]] == [("skipped", "not_attempted_page_broken")] * 2
+    assert (d[3]["engine"], d[3]["status"], d[3]["user"]) == ("rpa", "success", "山田太郎")
+    (call,) = rpa.calls
+    assert [c["user_name"] for c in call["sheet"]["corrections"]] == ["山田太郎"]
     assert len(sent(kpk, REGIS)) == 1  # 流し直さない
     assert res["stopped"] and res["stop_reason"] == "write_unverified"
-    assert (res["success"], res["failed"], res["skipped"]) == (0, 1, 3)
+    assert (res["success"], res["failed"], res["skipped"]) == (1, 1, 2)
 
 
 def test_exception_after_write_is_error(tmp_path):
@@ -454,6 +522,7 @@ def test_call_timeout_is_unknown_and_stops(tmp_path):
     res, rpa, _ = run(tmp_path, kpk, [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険")],
                       session=Slow(FakeConn(kpk)))
     assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("error", "register_failed")
+    # 時間切れは接続がまだ書いているかもしれないので、RPA の分も送らない
     assert res["details"][1]["reason"] == "not_attempted_page_broken" and not rpa.calls
 
 
@@ -475,6 +544,16 @@ def test_stop_request_leaves_rest_out_and_skips_rpa(tmp_path, monkeypatch):
     res, rpa, _ = run(tmp_path, kpk, [staff_edit(), staff_edit(date_from="6", date_to="6"),
                                       staff_edit(user_name="山田太郎", business_type="介護保険")])
     assert len(res["details"]) == 1 and res["stopped"] and not rpa.calls
+
+
+def test_stop_request_during_last_http_row_does_not_start_rpa(tmp_path, monkeypatch):
+    """最後の http の行の間に止める合図。run_auto_apply は始めに合図を消すので、呼ぶ前に見て呼ばない"""
+    flags = iter([False, False])
+    monkeypatch.setattr(kap, "is_stop_requested", lambda: next(flags, True))
+    kpk = FakeKaipoke(edit_routes())
+    res, rpa, _ = run(tmp_path, kpk, [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険")])
+    assert [(d["status"], d["engine"]) for d in res["details"]] == [("success", "http")]
+    assert res["stopped"] and "stop_reason" not in res and not rpa.calls
 
 
 # -----------------------------------------------------------------------------
@@ -506,7 +585,7 @@ def test_add_dry_run_stops_at_validate_and_unknown_service_is_not_sent(tmp_path)
     res, _, _ = run(tmp_path, kpk, [add_corr()], dry_run=True)
     assert res["details"][0]["status"] == "success" and paths(kpk)[-1] == VALIDATE
     kpk = FakeKaipoke(add_routes())
-    res, _, _ = run(tmp_path, kpk, [add_corr(service_type="精神基本療養費Ⅱ・正看")])
+    res, _, _ = run(tmp_path, kpk, [add_corr(service_type="精神基本療養費Ⅱ・正看", end_time_to="10:40")])
     d = res["details"][0]
     assert (d["status"], d["reason"], d["message"]) == ("failed", "register_failed", "service_type_unknown")
     assert INIT not in paths(kpk)
@@ -666,8 +745,14 @@ def test_mixed_job_runs_http_first_then_rpa_once_with_only_rpa_rows(tmp_path):
     unassigned = corr(user_name="佐藤花子", action="add", date_to="8", staff1_to="未割当")
     ev = corr(user_name="", business_type="会議", action="add", date_to="9", staff1_to="熊澤妙子", remarks="会議")
     rpa = Recorder(events=events, result={
-        "success": 3, "failed": 0, "skipped": 0, "warnings": [{"type": "unassigned_staff"}], "stopped": False,
+        "success": 4, "failed": 0, "skipped": 0, "warnings": [{"type": "unassigned_staff"}], "stopped": False,
         "details": [{"user": "山田太郎", "date": "5", "action": "edit", "business_type": "介護保険",
+                     "status": "success"},
+                    {"user": "佐藤花子", "date": "5", "action": "edit", "business_type": "医療保険",
+                     "status": "success"},
+                    {"user": "佐藤花子", "date": "5", "action": "add", "business_type": "医療保険",
+                     "status": "success"},
+                    {"staff": "熊澤妙子", "date": "9", "action": "event_add", "business_type": "会議",
                      "status": "success"}]})
     prog = []
     res, _, _ = run(tmp_path, kpk, [care, staff_edit(), two, unassigned, ev],
@@ -676,18 +761,47 @@ def test_mixed_job_runs_http_first_then_rpa_once_with_only_rpa_rows(tmp_path):
     (call,) = rpa.calls
     assert [c["user_name"] for c in call["sheet"]["corrections"]] == ["山田太郎", "佐藤花子", "佐藤花子", ""]
     assert call.get("limit") is None and call.get("action_filter") is None and call["dry_run"] is False
-    assert [d["engine"] for d in res["details"]] == ["http", "rpa"]
-    assert (res["success"], res["total"], res["schedule_total"], res["event_total"]) == (4, 5, 4, 1)
+    assert [d["engine"] for d in res["details"]] == ["http", "rpa", "rpa", "rpa", "rpa"]
+    assert (res["success"], res["total"], res["schedule_total"], res["event_total"]) == (5, 5, 4, 1)
     assert res["warnings"] == [{"type": "unassigned_staff"}] and res["engine"] == "http+rpa"
     assert prog[-1]["processed"] >= 1 and prog[-1]["total"] == 5
 
 
-def test_mixed_job_rpa_exception_keeps_http_results(tmp_path):
+def test_mixed_job_rpa_exception_marks_rpa_rows_error(tmp_path):
+    """RPA の分が例外で止まった：送った行は全部 error（要目視）で数える（らく助が通知する）"""
     kpk = FakeKaipoke(edit_routes())
-    res, _, _ = run(tmp_path, kpk, [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険")],
-                    rpa=Recorder(exc=RuntimeError("login failed")))
-    assert [d["status"] for d in res["details"]] == ["success"]
+    ev = corr(user_name="", business_type="会議", action="add", date_to="9", staff1_to="熊澤妙子")
+    cs = [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険"),
+          corr(user_name="山田太郎", business_type="介護保険", action="delete", date_from="7", date_to="7"),
+          corr(user_name="山田太郎", business_type="介護保険", action="add", date_from="", date_to="8"),
+          corr(user_name="山田太郎", business_type="介護保険", action="date_change", date_to="9"), ev]
+    res, _, _ = run(tmp_path, kpk, cs, rpa=Recorder(exc=RuntimeError("login failed")))
+    d = res["details"]
+    assert [x["status"] for x in d] == ["success"] + ["error"] * 5
+    assert [x["reason"] for x in d[1:]] == ["register_failed", "delete_not_verified", "add_may_have_registered",
+                                           "add_may_have_registered", "add_may_have_registered"]
+    assert all(x["message"] == "rpa_part_failed: RuntimeError; 要目視" and x["engine"] == "rpa" for x in d[1:])
+    assert (d[5]["action"], d[5]["staff"]) == ("event_add", "熊澤妙子")
+    assert (res["success"], res["failed"]) == (1, 5)
     assert res["rpa_error"] == "login failed" and res["warnings"][0]["type"] == "rpa_error"
+
+
+def test_mixed_job_rpa_result_missing_rows_are_error(tmp_path):
+    kpk = FakeKaipoke(edit_routes())
+    rpa = Recorder(result={"success": 1, "failed": 0, "skipped": 0, "warnings": [], "details": [
+        {"user": "山田太郎", "date": "5", "action": "edit", "business_type": "介護保険", "status": "success"}]})
+    cs = [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険"),
+          corr(user_name="山田太郎", business_type="介護保険", action="delete", date_from="7", date_to="7")]
+    res, _, _ = run(tmp_path, kpk, cs, rpa=rpa)
+    d = res["details"]
+    assert [(x["status"], x.get("reason")) for x in d] == [
+        ("success", None), ("success", None), ("error", "delete_not_verified")]
+    assert d[2]["message"] == "rpa_part_failed: not_in_result; 要目視" and (res["success"], res["failed"]) == (2, 1)
+    # 止める合図で RPA が止まったとき（stopped・stop_reason なし）は、今の RPA と同じく残りを載せない
+    kpk = FakeKaipoke(edit_routes())
+    rpa = Recorder(result={"success": 0, "failed": 0, "skipped": 0, "warnings": [], "details": [], "stopped": True})
+    res, _, _ = run(tmp_path, kpk, cs, rpa=rpa)
+    assert [x["engine"] for x in res["details"]] == ["http"] and res["failed"] == 0
 
 
 def test_filters_are_applied_before_routing(tmp_path):
