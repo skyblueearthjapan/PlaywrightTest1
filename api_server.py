@@ -63,6 +63,7 @@ from commands.export import (
 from commands.auto_apply import run_auto_apply
 from commands.individual_tasks import run_individual_tasks
 from lib.kaipoke_session import (
+    connector_busy,
     events_with_engine,
     export_with_engine,
     load_engine_config,
@@ -316,7 +317,7 @@ def api_login_test():
     global current_task
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -423,7 +424,7 @@ def api_expand():
     global current_task
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -656,7 +657,7 @@ def api_export():
     global current_task, export_result_store
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -824,7 +825,7 @@ def api_individual_tasks():
     global current_task, individual_tasks_result_store
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -1005,7 +1006,7 @@ def api_individual_tasks_apply():
     from commands.individual_tasks_apply import run_individual_tasks_apply
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -1121,7 +1122,7 @@ def api_apply():
     global current_task, apply_result_store
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -1354,7 +1355,7 @@ def api_actual_time_apply():
         return jsonify({"success": False, "error": "headed は true/false で指定してください"}), 400
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",
@@ -1481,7 +1482,7 @@ def api_care_record_time_apply():
         return jsonify({"success": False, "error": "headed は true/false で指定してください"}), 400
 
     with job_state_lock:
-        if current_task["running"]:
+        if current_task["running"] or connector_busy():
             return jsonify({
                 "success": False,
                 "error": "別のタスクが実行中です",

@@ -546,3 +546,30 @@ def test_config_engine_get_and_post(client, monkeypatch):
     r = c.post("/api/config", json={"engine": {"export": "turbo"}}, headers=h)
     assert r.status_code == 400
     assert ks.load_engine_config() == {"export": "http", "events_read": "rpa"}
+
+
+def test_timed_out_call_is_skipped_if_not_started_and_busy_blocks_jobs(monkeypatch):
+    """レビュー指摘：時間切れの仕事が後で動かない・動いている間は connector_busy が真"""
+    import threading
+    s = make()
+    gate, started = threading.Event(), threading.Event()
+    ran = []
+
+    def slow(_s):
+        started.set()
+        gate.wait(5)
+        return "slow"
+
+    t = threading.Thread(target=lambda: pytest.raises(ks.ConnectorError, s.call, slow, timeout=0.2))
+    t.start()
+    assert started.wait(2)
+    with pytest.raises(ks.ConnectorError):
+        s.call(lambda _s: ran.append("queued"), timeout=0.2)  # 前の仕事の後ろで待ち切れ
+    monkeypatch.setattr(ks, "_session", s)
+    assert ks.connector_busy() is True
+    gate.set()
+    t.join(5)
+    assert s.call(lambda _s: "next", timeout=5) == "next"
+    assert ran == []  # 待ち切れた仕事は飛ばされた
+    assert ks.connector_busy() is False
+    s.shutdown()

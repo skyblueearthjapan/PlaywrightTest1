@@ -215,6 +215,10 @@ class KaipokeSession:
         box = {}
         self._q.put((fn, box, done))
         if not done.wait(timeout):
+            # まだ始まっていなければ飛ばさせる。動いている仕事は止められないので、
+            # 終わるまでは connector_busy() が真になり、次のジョブ（RPA を含む）を 409 にする
+            with self._state_lock:
+                box["cancelled"] = True
             raise ConnectorError("call_timeout", f"{timeout}s")
         if "error" in box:
             raise box["error"]
@@ -238,13 +242,20 @@ class KaipokeSession:
             try:
                 item = self._q.get(timeout=self._wait_sec())
             except queue.Empty:
-                self.tick()
+                try:
+                    self.tick()
+                except Exception as e:  # noqa: BLE001（合図の失敗でスレッドを止めない）
+                    with self._state_lock:
+                        self._st["last_error"] = f"tick:{type(e).__name__}"
                 continue
             if item is None:
                 self._close("shutdown")
                 return
             fn, box, done = item
             with self._state_lock:
+                if box.get("cancelled"):
+                    done.set()
+                    continue
                 self._busy = True
             try:
                 box["value"] = fn(self)
@@ -254,7 +265,11 @@ class KaipokeSession:
                 with self._state_lock:
                     self._busy = False
                 done.set()
-            self.tick()
+            try:
+                self.tick()
+            except Exception as e:  # noqa: BLE001（合図の失敗でスレッドを止めない）
+                with self._state_lock:
+                    self._st["last_error"] = f"tick:{type(e).__name__}"
 
     def _wait_sec(self) -> float:
         if self._b is None:
@@ -502,6 +517,12 @@ def get_session(create: bool = True):
         if _session is None and create:
             _session = KaipokeSession()
         return _session
+
+
+def connector_busy() -> bool:
+    """接続の専用スレッドが仕事中か（時間切れの後も動いている間は真）。作っていなければ False"""
+    s = get_session(create=False)
+    return bool(s is not None and s.status().get("busy"))
 
 
 def session_status() -> dict:
