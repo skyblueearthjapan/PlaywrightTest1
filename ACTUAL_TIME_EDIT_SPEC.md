@@ -215,13 +215,13 @@
 
 ## http の口（engine.actual=http・2026-12-05 追加）
 
-`config/engine.json` の `engine.actual` が `http` のとき、実績の時刻は RPA の画面操作ではなく、ログインを保つ接続から直接送る（入力・返りの形は同じ）。理由のコードは上の一覧から選ぶが、次の 2 つは扱いが違う。
+`config/engine.json` の `engine.actual` が `http` のとき、実績の時刻は RPA の画面操作ではなく、ログインを保つ接続から直接送る（入力・返りの形は同じ）。理由のコードは上の一覧から選ぶが、実績の `status` については次の 2 つの扱いが違う（記録書Ⅱの `care_record_status` は今の RPA と同じで、`error` / `exception` も出る）。
 
 | status / reason | RPA の口 | http の口 |
 |---|---|---|
 | `failed` / `exception` | （使わない） | **送る前の失敗**（通信の失敗など）。書いていないので、流し直してよい。2 回続いたら残りを止める |
 | `error` / `exception` | 予期しない例外（書いたか分からないことがある） | （使わない） |
-| `error` / `verify_failed` | 一覧で確かめられない | 登録を送った後の失敗すべて（セッション切れ・5xx・失敗の印・時間切れ）。書いたか分からない。その回の残りは止める |
+| `error` / `verify_failed` | 一覧で確かめられない | 登録を送った後の失敗すべて（セッション切れ・5xx・失敗の印）と、時間切れ（送る前かどうか分からないため、送る前でもこれにする）。書いたか分からない。その回の残りは止める |
 
 - 介護保険の行は http の口では送らず `failed` / `open_failed`（`message` に `insurance_not_supported`）。医療と介護が混ざる月は、旗を `rpa` にして流す。
 - 正典：CareFlow02 `docs/plans/kaipoke-rpa-full-replacement-design-2026-12-02.md` §13-3・§13-4。

@@ -562,7 +562,8 @@ class _Job:
                 t.forget()
                 raise
             finally:
-                # 仕事の中のログイン（最初のログイン・1 回のログインし直し）は、ここまでで数え終える
+                # この op を抜ける時点の回数を覚える。SessionLost の後のログインし直しは op を抜けた後に起き、
+                # やり直した op の入口で回数の差として拾う（そこで forget する）
                 self._logins_seen = self._logins()
         return self.sess.call(lambda conn: conn.read(op), timeout=timeout)
 
