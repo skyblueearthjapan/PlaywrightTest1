@@ -277,9 +277,9 @@ def test_apply_flags_are_saved_and_validated():
     (staff_edit(business_type="介護保険"), None),
     (staff_edit(business_type=""), None),
     (staff_edit(business_type="会議"), None),
-    (staff_edit(grade_change=True), None),
-    (staff_edit(staff2_from="高岡真由美", staff2_to="高岡真由美"), None),  # 2 名訪問
-    (staff_edit(staff2_to="高岡真由美"), None),
+    (staff_edit(grade_change=True), None),                    # 元の区分（service_type_from）が無い
+    (staff_edit(staff2_from="高岡真由美", staff2_to="高岡真由美"), "apply_two_staff"),  # 2 名訪問（段階 6）
+    (staff_edit(staff2_to="高岡真由美"), None),                # 2 人目を足す（段階 6 でも RPA）
     (corr(staff1_to="未割当"), None),
     (corr(action="delete", staff1_from=""), None),
     (add_corr(service_type=""), None),
@@ -862,3 +862,225 @@ def test_date_change_old_row_two_person_found_before_add_reroutes_to_rpa(tmp_pat
     res, _, rpa = run(tmp_path, kpk, [dc_corr()])
     assert REGIS not in paths(kpk) and DELL not in paths(kpk)
     assert res["details"][0]["message"].startswith("rerouted_to_rpa: two_person_row")
+
+
+# -----------------------------------------------------------------------------
+# 段階 6：2 名訪問の行（apply_two_staff）
+# -----------------------------------------------------------------------------
+
+TWO_BEFORE = page_html([plan_row("5001", 5, "09:00 ～ 09:35", staff=("201", "202"))])
+
+
+def ej2(staff2="202", job2="07", accompany=True, staff3=None, **kw):
+    """2 名訪問の窓（12/4 の T2：2 人目 准看 07・同行の印 true）"""
+    j = ej(two_person=True, **kw)
+    dto = j["monthly"]["lsActDateDto"][0]
+    dto.update(chargeStaff2Id=staff2, chargeStaff2JobDivision=job2, chargeStaff2AccompanyFlag=accompany)
+    if staff3:
+        dto.update(chargeStaff3Id=staff3, chargeStaff3JobDivision="03")
+    return j
+
+
+def two_corr(**kw):
+    kw.setdefault("staff2_from", "高岡真由美")
+    kw.setdefault("staff2_to", "高岡真由美")
+    return corr(**kw)
+
+
+def two_routes(after_staff=("201", "202"), after_time="09:00 ～ 09:35", after_json=None, first=None):
+    after = page_html([plan_row("5002", 5, after_time, staff=after_staff)], token="b" * 40)
+    return edit_routes(before=TWO_BEFORE, first=first or ej2(), after=after, after_json=after_json)
+
+
+@pytest.mark.parametrize("c, want", [
+    (two_corr(start_time_to="09:10", end_time_to="09:45"), "apply_two_staff"),
+    (two_corr(staff2_to="宇田川優莉"), "apply_two_staff"),
+    (two_corr(staff1_to="宇田川優莉"), "apply_two_staff"),
+    (two_corr(action="delete"), "apply_two_staff"),
+    (two_corr(), None),                                        # 何も変わらない
+    (two_corr(staff2_to=""), None),                            # 2 人目を外す → RPA
+    (two_corr(staff2_from="", staff2_to="高岡真由美"), None),    # 2 人目を足す → RPA
+    (two_corr(staff2_to="未割当"), None),
+    (two_corr(action="add", date_from="", date_to="6"), None),  # 2 名訪問の追加 → RPA
+    (two_corr(action="date_change", date_to="6"), None),        # 2 名訪問の日の変更 → RPA
+    (two_corr(staff2_to="宇田川優莉", business_type="介護保険"), None),
+    (two_corr(staff2_to="宇田川優莉", grade_change=True, service_type_from="精神基本療養費Ⅰ・准看"), None),
+])
+def test_classify_two_staff(c, want):
+    assert kap.classify(c) == want
+
+
+def test_two_staff_flag_rpa_keeps_user_on_rpa():
+    c = two_corr(staff2_to="宇田川優莉")
+    http, rpa = kap.plan_routes([c], {op: "http" for op in ks.APPLY_ENGINE_OPS if op != "apply_two_staff"})
+    assert http == [] and rpa == [c]
+
+
+def test_two_staff_time_change_keeps_staff2_and_accompany(tmp_path):
+    """12/4 の T2：2 名訪問の本文は 49 項目（2 人目・同行の印が保たれる）"""
+    kpk = FakeKaipoke(two_routes(after_time="09:10 ～ 09:45", after_json=ej2(start=(9, 1, 0), end=(9, 4, 5))))
+    res, rpa, _ = run(tmp_path, kpk, [two_corr(start_time_to="09:10", end_time_to="09:45")])
+    d = res["details"][0]
+    assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls
+    (body,) = sent(kpk, REGIS)
+    assert len(body) == 49 and set(body) == APPENDIX_48 | {"chargeStaff2AccompanyFlag1"}
+    assert (body["chargeStaff1Id1"], body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"],
+            body["chargeStaff2AccompanyFlag1"]) == ("201", "202", "07", "true")
+    assert [body[k] for k in kp._TIME_FIELDS] == ["9", "1", "0", "9", "4", "5"]
+
+
+def test_two_staff_change_staff2_with_explicit_job(tmp_path):
+    """2 人目を宇田川さん（既定 -999・表で看護師 03）へ。同行の印は窓の値のまま"""
+    kpk = FakeKaipoke(two_routes(after_staff=("201", "203"), after_json=ej2(staff2="203", job2="03")))
+    res, _, _ = run(tmp_path, kpk, [two_corr(staff2_to="宇田川優莉")])
+    assert res["details"][0]["status"] == "success"
+    (body,) = sent(kpk, REGIS)
+    assert (body["chargeStaff1Id1"], body["chargeStaff1JobDivision1"]) == ("201", "03")
+    assert (body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"], body["chargeStaff2AccompanyFlag1"]) == (
+        "203", "03", "true")
+
+
+def test_two_staff_change_staff1_keeps_staff2(tmp_path):
+    kpk = FakeKaipoke(two_routes(after_staff=("203", "202"), after_json=ej2(staff1="203")))
+    res, _, _ = run(tmp_path, kpk, [two_corr(staff1_to="宇田川優莉")])
+    assert res["details"][0]["status"] == "success"
+    (body,) = sent(kpk, REGIS)
+    assert (body["chargeStaff1Id1"], body["chargeStaff1JobDivision1"], body["chargeStaff2Id1"],
+            body["chargeStaff2JobDivision1"], body["chargeStaff2AccompanyFlag1"]) == ("203", "03", "202", "07", "true")
+
+
+def test_two_staff_already_applied(tmp_path):
+    kpk = FakeKaipoke(two_routes(first=ej2(staff2="203", job2="03")))
+    before = page_html([plan_row("5001", 5, "09:00 ～ 09:35", staff=("201", "203"))])
+    kpk.routes[ENTRY] = kpk.routes[SEARCH] = before
+    res, _, _ = run(tmp_path, kpk, [two_corr(staff2_to="宇田川優莉")])
+    d = res["details"][0]
+    assert (d["status"], d["message"]) == ("skipped", "already_applied") and REGIS not in paths(kpk)
+
+
+def test_two_staff_popup_staff2_mismatch_is_not_sent(tmp_path):
+    kpk = FakeKaipoke(two_routes())
+    res, rpa, _ = run(tmp_path, kpk, [two_corr(staff2_from="宇田川優莉", staff2_to="熊澤妙子")])
+    d = res["details"][0]
+    assert (d["status"], d["reason"], d["message"]) == ("failed", "register_failed", "staff2_mismatch")
+    assert REGIS not in paths(kpk) and not rpa.calls
+
+
+def test_two_staff_row_without_staff2_in_popup_is_not_sent(tmp_path):
+    kpk = FakeKaipoke(two_routes(first=ej()))
+    kpk.routes[ENTRY] = kpk.routes[SEARCH] = BEFORE
+    res, _, _ = run(tmp_path, kpk, [two_corr(start_time_to="09:10", end_time_to="09:45")])
+    assert res["details"][0]["message"] == "staff2_not_in_row" and REGIS not in paths(kpk)
+
+
+def test_three_person_row_is_rerouted_to_rpa(tmp_path):
+    kpk = FakeKaipoke(two_routes(first=ej2(staff3="204")))
+    res, rpa, _ = run(tmp_path, kpk, [two_corr(start_time_to="09:10", end_time_to="09:45")])
+    assert REGIS not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: three_person_row")
+
+
+def test_two_staff_accompany_lost_after_write_is_unknown(tmp_path):
+    kpk = FakeKaipoke(two_routes(after_time="09:10 ～ 09:45",
+                                 after_json=ej2(start=(9, 1, 0), end=(9, 4, 5), accompany=False)))
+    res, _, _ = run(tmp_path, kpk, [two_corr(start_time_to="09:10", end_time_to="09:45")])
+    d = res["details"][0]
+    assert (d["status"], d["reason"]) == ("error", "register_failed")
+    assert "staff_fields_changed_after_write:chargeStaff2AccompanyFlag" in d["message"]
+
+
+def test_two_staff_staff2_after_write_mismatch_is_unknown(tmp_path):
+    kpk = FakeKaipoke(two_routes(after_staff=("201", "203"), after_json=ej2(staff2="203", job2="07")))
+    res, _, _ = run(tmp_path, kpk, [two_corr(staff2_to="宇田川優莉")])
+    d = res["details"][0]
+    assert d["status"] == "error" and "staff2_job_division_after_write" in d["message"]
+
+
+def test_two_staff_delete(tmp_path):
+    routes = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2()]})
+    kpk = FakeKaipoke(dict(routes))
+    res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")], dry_run=True)
+    assert res["details"][0]["status"] == "success" and paths(kpk)[-1] == CHK
+    body = sent(kpk, CHK)[0]
+    assert (body["chargeStaff2Id1"], body["chargeStaff2AccompanyFlag1"]) == ("202", "true")
+    routes = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2()]})
+    kpk = FakeKaipoke(routes)
+    res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")])
+    assert res["details"][0]["status"] == "success" and len(sent(kpk, DELL)) == 1
+
+
+# -----------------------------------------------------------------------------
+# 段階 6：請求区分の変更（apply_grade_change）
+# -----------------------------------------------------------------------------
+
+def grade_corr(**kw):
+    kw.setdefault("service_type", "精神基本療養費Ⅰ・准看")
+    kw.setdefault("service_type_from", "精神基本療養費Ⅰ・正看")
+    return corr(grade_change=True, **kw)
+
+
+@pytest.mark.parametrize("c, want", [
+    (grade_corr(), "apply_grade_change"),
+    (grade_corr(staff1_to="宇田川優莉"), "apply_grade_change"),
+    (grade_corr(action="date_change", date_to="6"), "apply_grade_change"),
+    (grade_corr(service_type_from=""), None),                  # 元の区分が分からない → RPA
+    (grade_corr(service_type=""), None),
+    (grade_corr(action="add", date_from="", date_to="6"), None),
+    (grade_corr(end_time_to="09:30"), None),                   # 精神の 30 分
+    (grade_corr(end_time_from="09:30", end_time_to="09:40"), None),  # 足し直しが精神の 30 分
+    (grade_corr(staff2_from="高岡真由美", staff2_to="高岡真由美"), None),
+    (grade_corr(business_type="介護保険"), None),
+])
+def test_classify_grade_change(c, want):
+    assert kap.classify(c) == want
+
+
+def grade_routes(validate=None, after_add=None):
+    """同じキー（日・開始が同じ）：消す → 足す（新しい区分）→ だめなら元の区分で足し直す"""
+    new_row = page_html([plan_row("5200", 5, "09:00 ～ 09:35")], token="e" * 40)
+    r = add_routes(after=after_add or new_row, new_json=ej(est=("02", "01", "03")))
+    empty = page_html([], token="d" * 40)
+    r[SEARCH] = [BEFORE, empty, empty]
+    r[EDIT] = [ej(est=("02", "01", "01"))] + r[EDIT]
+    if validate is not None:
+        r[VALIDATE] = validate
+    r.update({REL: {"result": 0}, CHK: {"result": False, "msg": []}, DELL: empty})
+    return r
+
+
+def test_grade_change_deletes_then_adds_with_new_grade(tmp_path):
+    kpk = FakeKaipoke(grade_routes())
+    res, rpa, _ = run(tmp_path, kpk, [grade_corr()])
+    d = res["details"][0]
+    assert (d["status"], d["engine"], d["action"]) == ("success", "http", "edit") and not rpa.calls
+    p = paths(kpk)
+    assert p.index(DELL) < p.index(REGIS) and p.count(REGIS) == 1
+    (body,) = sent(kpk, REGIS)
+    assert (body["inPopupEstimate1"], body["inPopupEstimate2"], body["inPopupEstimate3"]) == ("02", "01", "03")
+    assert (body["chargeStaff1Id1"], body["chargeStaff1JobDivision1"]) == ("201", "03")
+
+
+def test_grade_change_add_rejected_rolls_back_with_old_grade(tmp_path):
+    r = grade_routes(validate=[{"msg": ["NG"]}, {"msg": []}])
+    r[EDIT] = r[EDIT][:1] + [ej(est=("02", "01", "01"))]
+    kpk = FakeKaipoke(r)
+    res, _, _ = run(tmp_path, kpk, [grade_corr()])
+    d = res["details"][0]
+    assert (d["status"], d["reason"]) == ("failed", "grade_change_rollback")  # 今の RPA と同じ理由
+    (body,) = sent(kpk, REGIS)
+    assert (body["inPopupEstimate1"], body["inPopupEstimate2"], body["inPopupEstimate3"]) == ("02", "01", "01")
+    est3 = [b["inPopupEstimate3"] for b in sent(kpk, CHANGE_EST)][2::3]  # 区分 3 を選ぶ段（足す 1 回に 3 段）
+    assert est3 == ["03", "01"]  # 1 回目は新しい区分（准看）、足し直しは元の区分（正看）
+
+
+def test_grade_change_add_unknown_does_not_roll_back(tmp_path):
+    kpk = FakeKaipoke(grade_routes(after_add=page_html([], token="e" * 40)))
+    res, _, _ = run(tmp_path, kpk, [grade_corr()])
+    d = res["details"][0]
+    assert (d["status"], d["reason"]) == ("error", "add_may_have_registered") and len(sent(kpk, REGIS)) == 1
+
+
+def test_grade_change_flag_rpa_keeps_user_on_rpa():
+    c = grade_corr()
+    http, rpa = kap.plan_routes([c], {op: "http" for op in ks.APPLY_ENGINE_OPS if op != "apply_grade_change"})
+    assert http == [] and rpa == [c]

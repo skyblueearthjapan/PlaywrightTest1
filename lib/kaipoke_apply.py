@@ -12,14 +12,29 @@
   apply_delete       削除（1 人訪問・医療）
   apply_add          追加（医療・サービス内容あり）
   apply_date_change  日の変更（1 人訪問・医療）→ 今の _apply_move_with_reorder と同じ順の「足して消す」
+  apply_two_staff    段階 6：2 名訪問の行（医療）の変更（時刻・担当 1・担当 2）→ その場の編集、と削除。
+                     同行の印（chargeStaff2AccompanyFlag1）と 2 人目の職種は窓の値のまま送る（12/4 の T2）。
+                     2 人目を外す・足す変更、2 名訪問の行の追加・日の変更は RPA のまま（下の「段階 6 の決め事」）
+  apply_grade_change 段階 6：請求区分（正看/准看）の変更（1 人訪問・医療の変更と日の変更）→ 今の
+                     _apply_move_with_reorder と同じ「足して消す」。足せなければ service_type_from で元を足し直す
+                     （理由は今の RPA と同じ grade_change_rollback）。service_type_from が無い行は RPA
 
 イベントの行（段階 5・旗 events_write）：追加の行で日・時刻・職員・名前がそろうものは、http の利用者の後に
 lib/kaipoke_events.py で 1 行ずつ直接送る（職員は週の画面の名前から引く。同じイベントがあれば skipped）。
 ほかのイベントの行は今の RPA の Phase 2。
 
-RPA のままにする行（旗が http でも）：医療保険でない行（介護保険・業務種別が空・イベント）、2 名訪問の行
-（staff2_from/to がある）、請求区分の変更（grade_change）、担当なし（未割当・空）、日・時刻が読めない行、
-サービス内容が空の追加・日の変更、何も変わらない変更、精神の 30 分（下の PSYCHIATRIC_30MIN_HTTP）。
+RPA のままにする行（旗が http でも）：医療保険でない行（介護保険・業務種別が空・イベント）、上の旗に当たらない
+2 名訪問の行・請求区分の変更、担当なし（未割当・空）、日・時刻が読めない行、サービス内容が空の追加・日の変更、
+何も変わらない変更、精神の 30 分（下の PSYCHIATRIC_30MIN_HTTP）、3 人訪問の行（窓を開いて分かったら RPA へ回す）。
+
+段階 6 の決め事（仕様に書いていないところ）
+  - 2 人目を外す（staff2_to が空）：窓の欄で「2 人目なし」と同行の印をどう送るかを実地で見ていないので RPA。
+  - 2 人目を足す（staff2_from が空・staff2_to あり）：同行の印を付けるかがらく助の行から決まらないので RPA。
+  - 2 名訪問の行の追加・日の変更：追加の窓にも 2 人目の欄はある（T3 の 50 項目に chargeStaff2Id1・JobDivision1）が、
+    新しい行の同行の印をどうするか（今の RPA は画面の既定のまま）が決まらないので RPA。
+  - 2 人目の職種は 1 人目と同じ決め方（STAFF_QUALIFICATIONS → 職員の既定。-999・空なら送らない）。
+  - 2 人目が変わらないときは、2 人目の職員・職種・同行の印を窓の値のまま送り、送った後に同じかを確かめる。
+  - 請求区分の変更で 2 名訪問の行は RPA（足す側が 2 名訪問の追加になるため）。
 
 振り分けの決まり（同じジョブで http と RPA を混ぜる）
   - 利用者ごとに決める。その利用者の予定の行が全部 http に当たるときだけ、その利用者を http で送る。
@@ -142,15 +157,44 @@ def _psychiatric_30min(service_type, start, end) -> bool:
             and kp.minutes_between(start, end) == 30)
 
 
+def _classify_two(c, old_ok, new_ok) -> str | None:
+    """2 名訪問の行（段階 6）。変更（時刻・担当 1・担当 2）と削除だけ"""
+    s2f, s2t = (c.staff2_from or "").strip(), (c.staff2_to or "").strip()
+    if c.action == "delete":
+        return "apply_two_staff" if old_ok and _staff_ok(s2f) else None
+    if c.action != "edit" or not (old_ok and new_ok) or c.date_from.strip() != c.date_to.strip():
+        return None
+    if not (_staff_ok(s2f) and _staff_ok(s2t)):
+        return None  # 2 人目を外す・足す・未割当（上の「段階 6 の決め事」）
+    changed = ((_hhmm(c.start_time_from), _hhmm(c.end_time_from)) != (_hhmm(c.start_time_to), _hhmm(c.end_time_to))
+               or not aa._staff_text_matches(c.staff1_from, c.staff1_to) or not aa._staff_text_matches(s2f, s2t))
+    return "apply_two_staff" if changed else None
+
+
+def _classify_grade(c, old_ok, new_ok, service) -> str | None:
+    """請求区分の変更（段階 6）。今の RPA と同じ「足して消す」で送れる行だけ"""
+    if c.action not in ("edit", "date_change") or not (old_ok and new_ok and service):
+        return None
+    if not (c.service_type_from or "").strip():
+        return None  # 足し直す区分が分からない（RPA は grade_change_rollback_no_source で止める）
+    if not PSYCHIATRIC_30MIN_HTTP and (_psychiatric_30min(c.service_type, c.start_time_to, c.end_time_to)
+                                       or _psychiatric_30min(c.service_type_from, c.start_time_from, c.end_time_from)):
+        return None
+    return "apply_grade_change"
+
+
 def classify(c) -> str | None:
     """1 行が直接の送信の対象なら旗の名前、RPA のままなら None"""
-    if c.business_type != MEDICAL or c.grade_change:
-        return None
-    if (c.staff2_from or "").strip() or (c.staff2_to or "").strip():
+    if c.business_type != MEDICAL:
         return None
     old_ok = _day_ok(c.date_from) and _staff_ok(c.staff1_from) and _hhmm(c.start_time_from) and _hhmm(c.end_time_from)
     new_ok = _day_ok(c.date_to) and _staff_ok(c.staff1_to) and _hhmm(c.start_time_to) and _hhmm(c.end_time_to)
     service = bool((c.service_type or "").strip())
+    two = bool((c.staff2_from or "").strip() or (c.staff2_to or "").strip())
+    if c.grade_change:
+        return None if two else _classify_grade(c, old_ok, new_ok, service)
+    if two:
+        return _classify_two(c, old_ok, new_ok)
     if c.action == "delete":
         return "apply_delete" if old_ok else None
     if c.action in ("add", "date_change") and not PSYCHIATRIC_30MIN_HTTP:
@@ -276,8 +320,9 @@ def resolve_job(monthly, helper, staff_name) -> str:
     return job
 
 
-def _open_checked(t, entry, start, end):
-    """行の窓を開き、一覧で選んだ行と同じか・直接送ってよい行かを確かめる（http_probe の step_edit の守り）"""
+def _open_checked(t, entry, start, end, two=False, staff2_names=()):
+    """行の窓を開き、一覧で選んだ行と同じか・直接送ってよい行かを確かめる（http_probe の step_edit の守り）。
+    two（段階 6）なら 2 名訪問の行だけを通し、窓の 2 人目がらく助の 2 人目（staff2_names のどれか）かを確かめる"""
     row = entry["row"]
     if row["insurance"] != "88":
         raise _Unsupported(f"insurance_not_supported:{row['insurance']}")
@@ -299,8 +344,19 @@ def _open_checked(t, entry, start, end):
     raw = kp.raw_staff_snapshot(M)
     if raw["chargeStaff1Id"] == "-999":
         raise _Fail(None, "staff1_unset")
-    if raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999":
-        raise _Unsupported("two_person_row（2 名訪問の行は RPA で送ります）")
+    if not two:
+        if raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999":
+            raise _Unsupported("two_person_row（2 名訪問の行は RPA で送ります）")
+        return R, M, cur, lday, raw
+    if raw["chargeStaff3Id"] != "-999":
+        raise _Unsupported("three_person_row（3 人の行は RPA で送ります）")
+    if raw["chargeStaff2Id"] == "-999":
+        raise _Fail(None, "staff2_not_in_row")
+    if len(ids) > 1 and ids[1] and ids[1] != raw["chargeStaff2Id"]:
+        raise _Fail(None, "dialog_mismatch")
+    name2 = str((kp.helper_entry(M, raw["chargeStaff2Id"]) or {}).get("text") or "")
+    if not any(n and aa._staff_text_matches(n, name2) for n in staff2_names):
+        raise _Fail(None, "staff2_mismatch")
     return R, M, cur, lday, raw
 
 
@@ -334,8 +390,9 @@ def _rejected(html):
 # 段（1 回の job.call に 1 つ。書き込みは多くて 1 本）
 # =============================================================================
 
-def edit_op(t, ym, uid, c, dry_run):
-    """変更（担当だけ／時刻と担当）をその場の編集で（http_probe.step_edit・_verify_edit の写し）"""
+def edit_op(t, ym, uid, c, dry_run, two=False):
+    """変更（担当だけ／時刻と担当）をその場の編集で（http_probe.step_edit・_verify_edit の写し）。
+    two（段階 6）は 2 名訪問の行：2 人目も替えられる。同行の印・替えない人の職種は窓の値のまま"""
     day = int(c.date_from)
     s0, e0, s1, e1 = _hhmm(c.start_time_from), _hhmm(c.end_time_from), _hhmm(c.start_time_to), _hhmm(c.end_time_to)
     html = t.load_list(ym, uid)
@@ -347,16 +404,22 @@ def edit_op(t, ym, uid, c, dry_run):
         return _out("fail", "entry_not_found", why or "")
     before_day = _day_count(entries, day)
     row = target["row"]
-    R, M, cur, lday, raw_before = _open_checked(t, target, s0, e0)
-    want = {"start": s1, "end": e1, "staff1_id": cur["staff1_id"]}
-    overrides, want_job = {}, None
-    if not aa._staff_text_matches(c.staff1_from, c.staff1_to):
-        h = _helper_by_name(M, c.staff1_to)
-        want["staff1_id"] = kp.js_val(h.get("value"))
-        if want["staff1_id"] != cur["staff1_id"]:
-            want_job = resolve_job(M, h, c.staff1_to)
-            overrides[(1, 1)] = (want["staff1_id"], want_job)
-    if (want["start"], want["end"], want["staff1_id"]) == (cur["start"], cur["end"], cur["staff1_id"]):
+    R, M, cur, lday, raw_before = _open_checked(t, target, s0, e0, two=two,
+                                                staff2_names=(c.staff2_from, c.staff2_to))
+    want = {"start": s1, "end": e1, "staff1_id": cur["staff1_id"], "staff2_id": raw_before["chargeStaff2Id"]}
+    overrides = {}  # {(行, k): (職員ID, 職種)}
+    for k, name_from, name_to in ((1, c.staff1_from, c.staff1_to), (2, c.staff2_from, c.staff2_to)):
+        if (k == 2 and not two) or aa._staff_text_matches(name_from, name_to):
+            continue
+        h = _helper_by_name(M, name_to)
+        sid = kp.js_val(h.get("value"))
+        if sid != want[f"staff{k}_id"]:
+            overrides[(1, k)] = (sid, resolve_job(M, h, name_to))
+        want[f"staff{k}_id"] = sid
+    if two and want["staff1_id"] == want["staff2_id"]:
+        raise _Fail(None, "staff1_equals_staff2")
+    if (want["start"], want["end"], want["staff1_id"], want["staff2_id"]) == \
+            (cur["start"], cur["end"], cur["staff1_id"], raw_before["chargeStaff2Id"]):
         return _out("already", message="already_applied")
 
     base = t.edit_base_body(row, R, M, list_day=lday)
@@ -374,15 +437,17 @@ def edit_op(t, ym, uid, c, dry_run):
     kp.check_display_helper(dh)
     M2 = dh["monthly"]
     kp.check_display_helper_one_row(M2, lday)
-    if overrides and kp.helper_entry(M2, want["staff1_id"]) is None:
+    if any(kp.helper_entry(M2, sid) is None for sid, _ in overrides.values()):
         raise _Fail("staff_not_found", "staff_not_in_doDisplayHelper")
     body2 = t.edit_base_body(row, R, M2, times=times, staff_overrides=overrides, list_day=lday)
     got = dict(body2)
     if got.get("chargeStaff1Id1") != want["staff1_id"]:
         raise _Fail(None, "staff1_not_kept")
+    if two and got.get("chargeStaff2Id1") != want["staff2_id"]:
+        raise _Fail(None, "staff2_not_kept")
     allowed = set(kp._TIME_FIELDS) | {"tokenValue"}
-    if overrides:
-        allowed |= {"chargeStaff1Id1", "chargeStaff1JobDivision1"}
+    for (_, k) in overrides:
+        allowed |= {f"chargeStaff{k}Id1", f"chargeStaff{k}JobDivision1"}
     diff = kp.body_diff_outside(base, body2, allowed)
     if diff:
         if "inPopupEstimationTimeDivision" in diff:
@@ -393,10 +458,12 @@ def edit_op(t, ym, uid, c, dry_run):
     eh, em1, em2 = kp.split_hhmm(want["end"])
     if [got.get(k) for k in kp._TIME_FIELDS] != [sh, sm1, sm2, eh, em1, em2]:
         raise _Fail(None, "time_set_failed")
-    if overrides and "chargeStaff1JobDivision1" not in got:
-        raise _Fail("register_failed", "job_division_field_missing")  # 職種を送れないまま担当を替えない
-    if overrides and got["chargeStaff1JobDivision1"] != want_job:
-        raise _Fail(None, f"job_division_not_set:{got['chargeStaff1JobDivision1']}")
+    for (_, k), (_, job) in overrides.items():
+        field = f"chargeStaff{k}JobDivision1"
+        if field not in got:
+            raise _Fail("register_failed", "job_division_field_missing")  # 職種を送れないまま担当を替えない
+        if got[field] != job:
+            raise _Fail(None, f"job_division_not_set:{got[field]}")
     _validate(t, body2)
     if dry_run:
         return _out("done", message="dry_run_validated")
@@ -405,12 +472,12 @@ def edit_op(t, ym, uid, c, dry_run):
         final = [(k, t.token if k == "tokenValue" else v) for k, v in body2]
         html2 = t.request("POST", REGIS_PATH, pairs=final, kind="form", write=True,
                           what="regisMonthlyShiftsFromPopup")
-        return _verify_edit(t, html2, ym, uid, day, before_day, cur, want, raw_before, overrides, want_job)
+        return _verify_edit(t, html2, ym, uid, day, before_day, cur, want, raw_before, overrides)
     why = _post_write(t, write)
     return _out("unknown", message=why) if why else _out("done")
 
 
-def _verify_edit(t, html, ym, uid, day, before_day, cur, want, raw_before, overrides, want_job):
+def _verify_edit(t, html, ym, uid, day, before_day, cur, want, raw_before, overrides):
     """登録の返り（一覧）で確かめる。12/4 の T5：編集すると行の番号が新しくなるので、日・時刻・職員 1 で探す"""
     why = _rejected(html)
     if why:
@@ -433,13 +500,17 @@ def _verify_edit(t, html, ym, uid, day, before_day, cur, want, raw_before, overr
     now = kp.current_from_popup(j["result"], Ma)
     if (now["start"], now["end"], now["staff1_id"]) != (want["start"], want["end"], want["staff1_id"]):
         return "after_values_mismatch"
-    keep = {k: v for k, v in raw_before.items()
-            if not (overrides and k in ("chargeStaff1Id", "chargeStaff1JobDivision"))}
-    diff = kp.snapshot_diff(keep, kp.raw_staff_snapshot(Ma, exclude_staff1=bool(overrides)))
+    changed = {f"chargeStaff{k}{f}" for (_, k) in overrides for f in ("Id", "JobDivision")}
+    after = kp.raw_staff_snapshot(Ma)
+    diff = kp.snapshot_diff({k: v for k, v in raw_before.items() if k not in changed},
+                            {k: v for k, v in after.items() if k not in changed})
     if diff:
         return f"staff_fields_changed_after_write:{','.join(diff)}"
-    if overrides and want_job is not None and kp.raw_staff_snapshot(Ma)["chargeStaff1JobDivision"] != want_job:
-        return "job_division_after_write"
+    for (_, k), (sid, job) in overrides.items():
+        if after[f"chargeStaff{k}Id"] != sid:
+            return f"staff{k}_after_write"
+        if after[f"chargeStaff{k}JobDivision"] != job:
+            return "job_division_after_write" if k == 1 else f"staff{k}_job_division_after_write"
     return None
 
 
@@ -578,8 +649,8 @@ def _verify_add(t, html, ym, uid, day, start, end, staff, want_job, estimates, b
     return f"after_add_mismatch:{','.join(problems)}" if problems else None
 
 
-def delete_op(t, ym, uid, day, start, end, staff_name, dry_run):
-    """予定を 1 件消す（http_probe.step_delete の写し）"""
+def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff2_name=""):
+    """予定を 1 件消す（http_probe.step_delete の写し）。two（段階 6）は 2 名訪問の行（窓の 2 人目を確かめる）"""
     html = t.load_list(ym, uid)
     entries = _plan_entries(html, ym, uid)
     target, why = _find(entries, day, start, end, staff_name)
@@ -587,7 +658,7 @@ def delete_op(t, ym, uid, day, start, end, staff_name, dry_run):
         return _out("fail", "entry_not_found", why or "", why=why)
     before_day = _day_count(entries, day)
     row = target["row"]
-    R, M, cur, lday, raw = _open_checked(t, target, start, end)
+    R, M, cur, lday, raw = _open_checked(t, target, start, end, two=two, staff2_names=(staff2_name,))
     idd = row["id_detail"]
     rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(day))],
                       what="ajaxCheckHasRelationHelpers")
@@ -708,14 +779,26 @@ def apply_one(job, ym, uid, user, c, kind, dry_run):
         return _simple(user, c, out, "register_failed", "add_may_have_registered"), sig
     if kind == "apply_date_change":
         return move(job, ym, uid, user, c, dry_run)
+    if kind == "apply_grade_change":
+        return move(job, ym, uid, user, c, dry_run, grade=True)
+    if kind == "apply_two_staff":
+        if c.action == "delete":
+            out, sig = _step(job, lambda t: delete_op(t, ym, uid, int(c.date_from), _hhmm(c.start_time_from),
+                                                      _hhmm(c.end_time_from), c.staff1_from, dry_run, two=True,
+                                                      staff2_name=c.staff2_from))
+            return _simple(user, c, out, "delete_error", "delete_not_verified"), sig
+        out, sig = _step(job, lambda t: edit_op(t, ym, uid, c, dry_run, two=True))
+        return _simple(user, c, out, "register_failed", "register_failed", edit=True), sig
     raise ValueError(kind)
 
 
-def move(job, ym, uid, user, c, dry_run):
+def move(job, ym, uid, user, c, dry_run, grade=False):
     """足して消す（今の _apply_move_with_reorder と同じ順・同じ理由のコード）
 
     キー（日・開始）が違えば「足す → 消す」（足せなければ何も消さない）。同じなら「消す → 足す →
     だめなら元を足し直す」。どの段も、送った後に確かめられなければ、その先は送らない。
+    grade（段階 6・請求区分の変更）：足すのは service_type（新しい区分）、足し直すのは service_type_from
+    （元の区分）。足し直せたときの理由は今の RPA と同じ grade_change_rollback。
     """
     old = (int(c.date_from), _hhmm(c.start_time_from), _hhmm(c.end_time_from), c.staff1_from)
     new = (int(c.date_to), _hhmm(c.start_time_to), _hhmm(c.end_time_to), c.staff1_to)
@@ -766,9 +849,12 @@ def move(job, ym, uid, user, c, dry_run):
     if a["o"] == "unknown":
         return D("error", "add_may_have_registered", f"{a['message']}（{UNKNOWN_ADVICE}）"), sig
     back = c.service_type_from or c.service_type
+    if grade and not (c.service_type_from or "").strip():
+        # 今の RPA と同じ：元の区分が分からないまま足し直さない（classify が外すので、ここには来ない）
+        return D("failed", "grade_change_rollback_no_source", a["message"]), sig
     b, sig2 = _step(job, lambda t: add_op(t, ym, uid, *old, back, dry_run, check_existing=False))
     if b["o"] == "done":
-        return D("failed", "add_failed_rolled_back", a["message"]), sig
+        return D("failed", "grade_change_rollback" if grade else "add_failed_rolled_back", a["message"]), sig
     if b["o"] == "unknown":
         return D("error", "add_failed_row_lost", f"rollback: {b['message']}（{UNKNOWN_ADVICE}）"), sig2
     return D("failed", "add_failed_row_lost", f"{a['message']} / rollback: {b['message']}"), sig2 or sig
