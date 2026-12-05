@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import lib.kaipoke_apply as kap  # noqa: E402
 import lib.kaipoke_session as ks  # noqa: E402
 from tests.test_kaipoke_apply import (  # noqa: E402,F401
-    ALL_HTTP, BEFORE, CHK, DELL, EDIT, ENTRY, REGIS, REL, SEARCH, TWO_BEFORE, VALIDATE, _env, add_corr,
+    ALL_HTTP, BEFORE, CHK, DELL, DH, EDIT, ENTRY, REGIS, REL, SEARCH, TWO_BEFORE, VALIDATE, _env, add_corr,
     add_routes, corr, del_routes, ej, ej2, edit_routes, grade_corr, paths, plan_row, run, sent, two_corr, two_routes)
 from tests.test_kaipoke_actual import page_html  # noqa: E402
 
@@ -62,8 +62,8 @@ def test_new_flags_default_to_rpa():
 def test_unobserved_cases_stay_on_rpa_even_when_all_flags_are_http():
     """今の既定（HTTP_OBSERVED が全部 False）：新しい旗を http にしても振り分けは今と同じ"""
     assert not any(kap.HTTP_OBSERVED.values()) and kap.PSYCHIATRIC_30MIN_DIVISION is None
-    # 12/5 の観察（O-A2・O-C1）で入れた値。O-B1 は未実施なので edit_remove は None のまま
-    assert kap.ACCOMPANY_ON_SELECT == {"edit_add": "keep", "edit_remove": None, "new_row": "keep"}
+    # 12/5 の観察（O-A2・O-B1・O-C1）で入れた値：画面はどれも同行の印に触らない
+    assert kap.ACCOMPANY_ON_SELECT == {"edit_add": "keep", "edit_remove": "keep", "new_row": "keep"}
     for c in CASES:
         assert kap.route(c) is None
     http, rpa = kap.plan_routes(CASES, ALL_HTTP)
@@ -361,6 +361,87 @@ def test_move_three_person_row_is_rerouted_before_add(tmp_path, monkeypatch):
     res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
     assert REGIS not in paths(kpk) and DELL not in paths(kpk) and len(rpa.calls) == 1
     assert res["details"][0]["message"].startswith("rerouted_to_rpa: three_person_row")
+
+
+# D を編集 1 回で（12/5 の O-D1：同じ明細の listDayStr だけ新しい日・daySelected は元の日・doDisplayHelper なし）
+
+MOVED = page_html([plan_row("5003", 6, "09:00 ～ 09:35", staff=("201", "202"))], token="b" * 40)
+
+
+def move1_routes(first=None, after=MOVED, after_json=None):
+    r = edit_routes(before=TWO_BEFORE, first=first or ej2(), after=after,
+                    after_json=after_json or ej2(day="6"))
+    r[REL] = {"result": 1, "message": "x"}  # 2 名訪問の行は「ほかの職員の予定も消えます」の確認（画面は OK で進む）
+    return r
+
+
+def test_move_two_person_row_by_one_edit_keeps_staff_and_accompany(tmp_path, monkeypatch):
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    kpk = FakeKaipoke(move1_routes())
+    res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
+    d = res["details"][0]
+    assert (d["status"], d["action"], d["engine"]) == ("success", "date_change", "http") and not rpa.calls
+    p = paths(kpk)
+    assert p.count(REGIS) == 1 and DELL not in p and CHK not in p and DH not in p
+    assert p.index(REL) < p.index(VALIDATE) < p.index(REGIS)
+    (rel,) = sent(kpk, REL)
+    assert rel == {"idMonthlyDetails": "5001", "daySelected": "5"}
+    (body,) = sent(kpk, REGIS)
+    assert (body["listDayStr"], body["daySelected"], body["idMonthlyDetails"]) == ("2026/12/06", "5", "5001")
+    assert (body["chargeStaff1Id1"], body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"],
+            body["chargeStaff2AccompanyFlag1"]) == ("201", "202", "07", "true")
+
+
+def test_move_two_person_row_by_one_edit_accompany_lost_after_write_is_unknown(tmp_path, monkeypatch):
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    kpk = FakeKaipoke(move1_routes(after_json=ej2(day="6", accompany=False)))
+    res, _, _ = run(tmp_path, kpk, [MOVE_TWO])
+    d = res["details"][0]
+    assert d["status"] == "error" and "staff_fields_changed_after_write:chargeStaff2AccompanyFlag" in d["message"]
+
+
+def test_move_two_person_row_by_one_edit_old_row_remains_is_unknown(tmp_path, monkeypatch):
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    both = page_html([plan_row("5001", 5, "09:00 ～ 09:35", staff=("201", "202")),
+                      plan_row("5003", 6, "09:00 ～ 09:35", staff=("201", "202"))], token="b" * 40)
+    kpk = FakeKaipoke(move1_routes(after=both))
+    res, _, _ = run(tmp_path, kpk, [MOVE_TWO])
+    d = res["details"][0]
+    assert d["status"] == "error" and "old_row_remains" in d["message"]
+
+
+def test_move_two_person_row_new_day_already_has_row_is_not_sent(tmp_path, monkeypatch):
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    r = move1_routes()
+    r[ENTRY] = r[SEARCH] = page_html([plan_row("5001", 5, "09:00 ～ 09:35", staff=("201", "202")),
+                                      plan_row("5003", 6, "09:00 ～ 09:35", staff=("201", "202"))])
+    kpk = FakeKaipoke(r)
+    res, _, _ = run(tmp_path, kpk, [MOVE_TWO])
+    d = res["details"][0]
+    assert (d["status"], d["reason"]) == ("failed", "old_row_remains_duplicate") and REGIS not in paths(kpk)
+
+
+def test_move_three_person_row_by_one_edit_is_rerouted(tmp_path, monkeypatch):
+    """3 人の行で日を替える形は観察していない（O-F1 の対象なし）。窓で分かったら何も書かずに RPA"""
+    observe(monkeypatch, "two_staff_move", "three_staff")
+    from tests.test_http_probe import FakeKaipoke
+    kpk = FakeKaipoke(move1_routes(first=ej2(staff3="204")))
+    res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
+    assert REGIS not in paths(kpk) and REL not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: three_person_row")
+
+
+def test_move_two_person_row_with_time_change_needs_add_and_delete_observation(monkeypatch):
+    """日のほかも替える日の変更は編集 1 回の対象外（足して消す＝two_staff_add の観察が要る）"""
+    observe(monkeypatch, "two_staff_move")
+    assert kap.route(MOVE_TWO) == ("apply_date_change", ("apply_date_change", "apply_two_staff_add"))
+    for c in (two_corr(action="date_change", date_to="6", start_time_to="09:10", end_time_to="09:45"),
+              two_corr(action="date_change", date_to="6", staff2_to="宇田川優莉")):
+        assert kap.route(c) is None
 
 
 def test_grade_change_two_person_row_deletes_then_adds_two(tmp_path, monkeypatch):

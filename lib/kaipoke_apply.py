@@ -24,14 +24,16 @@
 _Unsupported で利用者ごと RPA へ回す）。分からない本文の欄・値は推し量って送らない。
   apply_two_staff_change  A・B：2 人目を足す（1 人の行に）・外す（2 名訪問の行から）→ その場の編集
   apply_two_staff_add     C・D・E：2 名訪問の追加、2 名訪問の日の変更・請求区分の変更（足して消す）。
-                          D・E は apply_date_change／apply_grade_change も http のときだけ
+                          D・E は apply_date_change／apply_grade_change も http のときだけ。
+                          D で日だけを替えるときは、HTTP_OBSERVED["two_staff_move"] なら画面と同じく同じ明細の
+                          編集 1 回（12/5 の O-D1）を先に使う。日のほかも替えるときは今までどおり足して消す
   apply_psychiatric_30min H：精神の 30 分ちょうど（本文に inPopupEstimationTimeDivision が付く）。値は
                           PSYCHIATRIC_30MIN_DIVISION（PO・事業所が決める。None の間は送らない）と同じときだけ送る
   apply_three_staff       F：3 人の行（窓で職員 3 がいると分かる）。その場の編集と削除で、職員 3 は窓の値のまま
   apply_care_insurance    G：介護保険の行の削除（1 人の行）。追加・変更は送り先の形が分からないので作らない
   同行の印（A・C・D・E）：PO の決め事（12/5）は「今のロボットと同じ（印は触らず、カイポケの既定のまま）」。
-  画面が職員 2 を選んだ・空にしたときに印をどうするかは観察していないので、ACCOMPANY_ON_SELECT が None の間は
-  送らない（"keep"＝窓の値のまま、"true"／"false"＝画面がその値にする、を観察で決めて入れる）。
+  画面が職員 2 を選んだ・空にしたときに印をどうするかは ACCOMPANY_ON_SELECT（None の間は送らない。"keep"＝窓の
+  値のまま、"true"／"false"＝画面がその値にする）。12/5 の O-A2・O-B1・O-C1 で、どれも "keep" と分かった。
 
 イベントの行（段階 5・旗 events_write）：追加の行で日・時刻・職員・名前がそろうものは、http の利用者の後に
 lib/kaipoke_events.py で 1 行ずつ直接送る（職員は週の画面の名前から引く。同じイベントがあれば skipped）。
@@ -140,6 +142,7 @@ CARE_INS = "01"     # 介護（仕様 §2-2 の insuranceDivision。一覧の on
 HTTP_OBSERVED = {
     "two_staff_change": False,   # A・B：O-A1・O-A2・O-B1、T-A・T-B
     "two_staff_add": False,      # C・D・E：O-C1・O-D1、T-C・T-D・T-E
+    "two_staff_move": False,     # D の編集 1 回（日だけ替える）：O-D1（観察済み）、T-D
     "psychiatric_30min": False,  # H：O-H1・O-H2、T-H（と PSYCHIATRIC_30MIN_DIVISION）
     "three_staff": False,        # F：O-F1、T-F
     "care_insurance": False,     # G：O-G1、T-G
@@ -149,7 +152,7 @@ HTTP_OBSERVED = {
 # "keep"＝画面は印を触らない（窓の値のまま送る）、"true"／"false"＝画面がその値にする（同じ値で送る）
 ACCOMPANY_ON_SELECT = {
     "edit_add": "keep",   # A：1 人の行の窓で職員 2 を選ぶ（12/5 の O-A2：画面は印に触らない・未チェックは本文に出ない）
-    "edit_remove": None,  # B：2 名訪問の行の窓で職員 2 を空にする（O-B1 は未実施）
+    "edit_remove": "keep",  # B：2 名訪問の行の窓で職員 2 を空にする（12/5 の O-B1：画面は印に触らない）
     "new_row": "keep",    # C・D・E：追加の窓で職員 2 を選ぶ（12/5 の O-C1：既定は未チェック・本文に出ない）
 }
 
@@ -244,6 +247,15 @@ def _classify_two(c, old_ok, new_ok) -> str | None:
     return "apply_two_staff" if changed else None
 
 
+def _only_day_moves(c) -> bool:
+    """日の変更で、日のほか（時刻・担当 1・担当 2・区分）が同じか。2 名訪問の行の編集 1 回（D・O-D1）の対象"""
+    s2f, s2t = (c.staff2_from or "").strip(), (c.staff2_to or "").strip()
+    return (c.action == "date_change" and not c.grade_change and bool(s2f)
+            and c.date_from.strip() != c.date_to.strip()
+            and (_hhmm(c.start_time_from), _hhmm(c.end_time_from)) == (_hhmm(c.start_time_to), _hhmm(c.end_time_to))
+            and aa._staff_text_matches(c.staff1_from, c.staff1_to) and aa._staff_text_matches(s2f, s2t))
+
+
 def _classify_grade(c, old_ok, new_ok, service) -> str | None:
     """請求区分の変更（段階 6）。今の RPA と同じ「足して消す」で送れる行だけ（精神の 30 分は route が見る）"""
     if c.action not in ("edit", "date_change") or not (old_ok and new_ok and service):
@@ -296,8 +308,10 @@ def route(c):
             return kind, (kind, "apply_two_staff_add") + extra
         return kind, (kind,) + extra
     if two and c.action == "date_change":
-        # D：2 名訪問の日の変更（足して消す。足す側が 2 名訪問の追加）
-        if not (old_ok and new_ok and service and _two_sides_ok(s2f, s2t) and _observed("two_staff_add")):
+        # D：2 名訪問の日の変更。日だけ替えるなら編集 1 回（O-D1・two_staff_move）を先に使い、ほかは足して消す
+        # （足す側が 2 名訪問の追加・two_staff_add）
+        ok = _observed("two_staff_add") or (_only_day_moves(c) and _observed("two_staff_move"))
+        if not (old_ok and new_ok and service and _two_sides_ok(s2f, s2t) and ok):
             return None
         return "apply_date_change", ("apply_date_change", "apply_two_staff_add") + extra
     if two:
@@ -945,6 +959,79 @@ def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff
     return _out("unknown", message=why) if why else _out("done")
 
 
+def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
+    """2 名訪問の行の日だけを、同じ明細の編集 1 回で替える（D・12/5 の O-D1 の画面の手順の写し）。
+    ajaxCheckHasRelationHelpers（元の日・2 名訪問の行は result 1 の確認で、画面は OK で進む）→ 本文は窓の値の
+    まま listDayStr だけ新しい日（daySelected は元の日）→ validate → 登録。日を替えた後に doDisplayHelper を
+    呼ぶと担当が -999 に戻るので呼ばない（担当・職種・同行の印は窓の値のまま）。3 人の行は RPA へ回す。
+    送った後は、元の日に行が残っていないこと、新しい日の窓の担当 1〜3・職種・印が元と同じことを確かめる"""
+    d0, d1 = int(c.date_from), int(c.date_to)
+    s0, e0 = _hhmm(c.start_time_from), _hhmm(c.end_time_from)
+    s2 = (c.staff2_from or "").strip()
+    html = t.load_list(ym, uid)
+    entries = _plan_entries(html, ym, uid)
+    target, why = _find(entries, d0, s0, e0, c.staff1_from)
+    moved, why1 = _find(entries, d1, s0, e0, c.staff1_to)
+    if target is None:
+        if why == "entry_not_found" and moved is not None:
+            return _out("already", message="already_applied")
+        return _out("fail", "entry_not_found", why or "")
+    if moved is not None or why1 == "ambiguous_entry":
+        # 新しい日にもう同じ行がある。動かすと 2 行になるので、どちらを残すかは人が見る
+        return _out("fail", "old_row_remains_duplicate", "new_row_already_present")
+    before_old, before_new = _day_count(entries, d0), _day_count(entries, d1)
+    row = target["row"]
+    R, M, cur, _lday, raw_before = _open_checked(t, target, s0, e0, two=True, staff2_names=(s2,))
+    idd = row["id_detail"]
+    rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(d0))],
+                      what="ajaxCheckHasRelationHelpers")
+    if not isinstance(rel, dict) or kp.js_val(rel.get("result")) not in ("0", "1"):
+        raise _Fail(None, "has_relation_helpers_unexpected")
+    base = t.edit_base_body(row, R, M)
+    new_day = kp.ymd_slash(ym, d1)
+    body = t.edit_base_body(row, R, M, list_day=new_day)
+    got = dict(body)
+    diff = kp.body_diff_outside(base, body, {"listDayStr"})
+    if diff or got.get("listDayStr") != new_day or got.get("daySelected") != str(d0):
+        raise _Fail(None, f"body_changed_outside_move:{','.join(diff)}")
+    if kp.staff_snapshot(body) != kp.staff_snapshot(base) or got.get("chargeStaff2Id1") != raw_before["chargeStaff2Id"]:
+        raise _Fail(None, "staff_not_kept")
+    psy_div = _psychiatric_check(got, psychiatric)
+    _validate(t, body)
+    if dry_run:
+        return _out("done", message="dry_run_validated")
+
+    def write():
+        final = [(k, t.token if k == "tokenValue" else v) for k, v in body]
+        html2 = t.request("POST", REGIS_PATH, pairs=final, kind="form", write=True,
+                          what="regisMonthlyShiftsFromPopup")
+        why2 = _rejected(html2)
+        if why2:
+            return why2
+        t.accept_list_html(html2, ym, uid)
+        rows = [r for r in kp.parse_list_rows(html2) if r["ym"] == ym and r["user_id"] == uid]
+        old_rows, new_rows = kp.rows_on_day(rows, "01", d0), kp.rows_on_day(rows, "01", d1)
+        if any(r["id_detail"] == idd and r["day"] == d0 for r in old_rows):
+            return "old_row_remains"
+        if (len(old_rows), len(new_rows)) != (before_old - 1, before_new + 1):
+            return f"day_count_mismatch:{before_old},{before_new}->{len(old_rows)},{len(new_rows)}"
+        hits = [r for r in new_rows if (r["start"], r["end"]) == (s0, e0)
+                and (not r["staff"] or r["staff"][0]["id"] in ("", cur["staff1_id"]))]
+        if len(hits) != 1:
+            return f"new_row_not_unique:{len(hits)}"
+        j = t.open_edit(hits[0])
+        Ma = j.get("monthly") or {}
+        now = kp.current_from_popup(j["result"], Ma)
+        if (now["start"], now["end"], now["staff1_id"]) != (s0, e0, cur["staff1_id"]):
+            return "after_values_mismatch"
+        diff2 = kp.snapshot_diff(raw_before, kp.raw_staff_snapshot(Ma))
+        if diff2:
+            return f"staff_fields_changed_after_write:{','.join(diff2)}"
+        return _psychiatric_after(j["result"], psy_div)
+    why3 = _post_write(t, write)
+    return _out("unknown", message=why3) if why3 else _out("done")
+
+
 def exists_op(t, ym, uid, day, start, end, staff_name):
     """読むだけ：行があるか（"found"・"absent"・"ambiguous"）"""
     entries = _plan_entries(t.load_list(ym, uid), ym, uid)
@@ -1089,6 +1176,12 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
     o = _opts(job, c)
     old_kw = {"two": bool(s2f), "staff2_name": s2f}  # 消す・確かめる元の行
     D = lambda *a: _detail(user, c, *a)  # noqa: E731
+    if not grade and _only_day_moves(c) and _observed("two_staff_move"):
+        # D で日だけ替える：同じ明細の編集 1 回（O-D1）。足して消さないので、同行の印も窓の値のまま残る
+        out, sig = _step(job, lambda t: move_edit_op(t, ym, uid, c, dry_run, psychiatric=o["psychiatric"]))
+        if out["o"] == "unknown":
+            return D("error", "register_failed", _unknown_msg(out["message"])), sig
+        return _simple(user, c, out, "add_failed_nothing_deleted", "register_failed"), sig
     if (s2f or s2t) and ACCOMPANY_ON_SELECT.get("new_row") not in ("keep", "true", "false"):
         # 2 名訪問の足す段が送れないと分かっているのに消さない（同じキーは先に消すため）。何も書かずに RPA へ
         why = "accompany_default_unobserved:new_row（同行の印の画面の既定を観察していません）"

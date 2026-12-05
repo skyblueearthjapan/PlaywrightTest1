@@ -8,10 +8,13 @@
   O-C1：追加の窓で 2 名の行。本文 50 項目（同行の印は未チェックで本文に出ない）
   O-H1：追加の窓で精神の 30 分ちょうど。本文 51 項目（inPopupEstimationTimeDivision=01）
   O-H2：35 分の行を 30 分に替える編集。本文 49 項目
+  O-B1：2 名訪問の行から 2 人目を外す編集。本文 48 項目（O-B1b：印を付けた窓なら 49 項目）
+  O-D1a：2 名訪問の行の日だけを替える編集 1 回。本文 48 項目（doDisplayHelper なし）
 
 部品の流れ（edit_op・add_op）を作り物の通信で dry_run まで通し、validateMonthlyService に送った本文を、
 記録の登録の本文と項目の名前・順・値で比べる。職員の候補は試験の作り物（HELPERS）に替え、記録の職員 ID
-4592005（既定 07）を 202（高岡・07）、4465191（既定 03）を 201（熊澤・03）に読み替える。
+4592005（既定 07）を 202（高岡・07）、4465191（既定 03）を 201（熊澤・03）に、O-B1・O-D1 の
+4501921 を 201、4706128 を 202 に読み替える（職種は窓の値のまま送るので記録と同じ値になる）。
 
     python -m pytest tests/test_kaipoke_apply_observed_bodies.py -q
 """
@@ -29,15 +32,16 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import lib.kaipoke_apply as kap  # noqa: E402
 from tests.test_http_probe import FakeKaipoke  # noqa: E402
 from tests.test_kaipoke_apply import (  # noqa: E402,F401
-    BEFORE, CHANGE_EST, CLEAR, DH, HELPERS, INIT, INSURANCE, POPULATE, REGIS, SEARCH, ENTRY, VALIDATE, _env,
+    BEFORE, CHANGE_EST, CLEAR, DH, HELPERS, INIT, INSURANCE, POPULATE, REGIS, REL, SEARCH, ENTRY, VALIDATE, _env,
     add_corr, corr, edit_routes, plan_row, run)
 from tests.test_kaipoke_actual import page_html  # noqa: E402
 
 OBS = Path(__file__).parent.parent / "docs" / "observations" / "2026-12-05"
-STAFF_MAP = {"4592005": 202, "4465191": 201}  # 記録の職員 ID → 試験の職員（職種の既定が同じ人）
-WANT_STAFF = {"chargeStaff1Id1": "202", "chargeStaff2Id1": "201"}
+STAFF_MAP = {"4592005": 202, "4465191": 201,   # 記録の職員 ID → 試験の職員（職種の既定が同じ人）
+             "4501921": 201, "4706128": 202}  # O-B1・O-D1（職種は窓の値のまま送る）
+STAFF_FIELDS = ("chargeStaff1Id1", "chargeStaff2Id1", "chargeStaff3Id1")
 # 試験の作り物で値が変わる欄（token・利用者 ID・職員 ID）。ほかは記録と同じ値であること
-VARIES = {"tokenValue", "inPopupUserInternalId", "userId", "chargeStaff1Id1", "chargeStaff2Id1"}
+VARIES = {"tokenValue", "inPopupUserInternalId", "userId"}
 PSY = "精神基本療養費Ⅰ・准看"  # 区分 02・01・03（記録と同じ）
 
 
@@ -47,13 +51,13 @@ def entries(name):
 
 def responses(es, endpoint):
     return [e["response"]["json"] for e in es
-            if e["decision"] == "response" and e["path"].rstrip("/").endswith("/" + endpoint)
+            if e["decision"] == "response" and e.get("path", "").rstrip("/").endswith("/" + endpoint)
             and "json" in e["response"]]
 
 
 def registered(es):
     (form,) = [e["body"]["form"] for e in es
-               if e["decision"] != "response" and e["path"].endswith("/regisMonthlyShiftsFromPopup/")]
+               if e["decision"] != "response" and e.get("path", "").endswith("/regisMonthlyShiftsFromPopup/")]
     return [tuple(p) for p in form]
 
 
@@ -75,16 +79,13 @@ def validated_pairs(kpk):
 
 
 def assert_same_as_recorded(got, recorded):
-    assert [k for k, _ in got] == [k for k, _ in recorded]  # 項目の名前と順（数も）
+    """項目の名前・順（数も）が同じで、値も同じ（作り物で変わる欄を除く。職員 ID は読み替えた値）"""
+    assert [k for k, _ in got] == [k for k, _ in recorded]
     for (k, v), (_, rv) in zip(got, recorded):
-        if k in WANT_STAFF:
-            if rv != "-999":
-                assert v == WANT_STAFF[k], k
-            else:
-                assert v == "-999", k
+        if k in STAFF_FIELDS:
+            assert v == (rv if rv == "-999" else str(STAFF_MAP[rv])), k
         elif k not in VARIES:
             assert v == rv, k
-    assert not any(k.startswith("chargeStaff2AccompanyFlag") for k, _ in got)
 
 
 def test_recorded_window_has_no_staff2_keys():
@@ -168,4 +169,60 @@ def test_edit_to_30min_psychiatric_body_matches_recorded_49_fields(tmp_path, mon
     assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls, d
     got = validated_pairs(kpk)
     assert len(got) == 49 and dict(got)["inPopupEstimationTimeDivision"] == "01"
+    assert_same_as_recorded(got, registered(es))
+
+
+TWO_ROW = page_html([plan_row("815194616", 8, "11:00 ～ 11:35", staff=("201", "202"))])
+TWO_KW = dict(date_from="8", start_time_from="11:00", start_time_to="11:00", end_time_from="11:35",
+              end_time_to="11:35", staff1_from="熊澤妙子", staff1_to="熊澤妙子", staff2_from="高岡真由美",
+              service_type="精神基本療養費Ⅰ・正看")
+
+
+@pytest.mark.parametrize("name, ticked, n", [
+    ("O-B1_two_staff_row_clear_staff2_register_blocked.json", False, 48),
+    # O-B1b：画面の上だけで印を付けてから外した。窓の返りは印なしなので、窓の印を付けた形にして比べる
+    ("O-B1b_accompany_ticked_then_clear_staff2_register_blocked.json", True, 49),
+])
+def test_edit_remove_staff2_body_matches_recorded(tmp_path, monkeypatch, name, ticked, n):
+    """B（O-B1）：2 人目を外す編集。職員 2・職種 2 を -999、印は窓の値のまま（edit_remove="keep"）"""
+    monkeypatch.setitem(kap.HTTP_OBSERVED, "two_staff_change", True)
+    es = entries(name)
+    (j,) = responses(es, "doEditPopup")
+    j = adapt(j)
+    d0 = j["monthly"]["lsActDateDto"][0]
+    assert "chargeStaff2Id" in d0 and "chargeStaff2JobDivision" in d0  # 2 名訪問の行の窓には鍵がある
+    if ticked:
+        d0["chargeStaff2AccompanyFlag"] = True
+    r = edit_routes(first=j, before=TWO_ROW)
+    kpk = FakeKaipoke(r)
+    c = corr(date_to="8", staff2_to="", **TWO_KW)
+    res, rpa, _ = run(tmp_path, kpk, [c], dry_run=True)
+    d = res["details"][0]
+    assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls, d
+    got = validated_pairs(kpk)
+    assert len(got) == n and dict(got)["chargeStaff2Id1"] == "-999"
+    assert_same_as_recorded(got, registered(es))
+
+
+def test_move_two_person_row_one_edit_body_matches_recorded_48_fields(tmp_path, monkeypatch):
+    """D（O-D1a）：日だけを替える編集 1 回。ajaxCheckHasRelationHelpers（元の日）→ validate、doDisplayHelper なし"""
+    monkeypatch.setitem(kap.HTTP_OBSERVED, "two_staff_move", True)
+    es = entries("O-D1a_date_change_no_helper_register_blocked.json")
+    (j,) = responses(es, "doEditPopup")
+    (rel,) = responses(es, "ajaxCheckHasRelationHelpers")
+    r = edit_routes(first=adapt(j), before=TWO_ROW)
+    r[REL] = rel
+    kpk = FakeKaipoke(r)
+    c = corr(action="date_change", date_to="9", staff2_to="高岡真由美", **TWO_KW)
+    res, rpa, _ = run(tmp_path, kpk, [c], dry_run=True)
+    d = res["details"][0]
+    assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls, d
+    p = [x[1] for x in kpk.calls]
+    assert DH not in p and REGIS not in p and p.index(REL) < p.index(VALIDATE)
+    rec_rel = [e["body"]["form"] for e in es if e["decision"] != "response"
+               and e.get("path", "").endswith("/ajaxCheckHasRelationHelpers/")][0]
+    (sent_rel,) = [parse_qsl(x[2], keep_blank_values=True) for x in kpk.calls if x[1] == REL]
+    assert sent_rel == [tuple(q) for q in rec_rel]
+    got = validated_pairs(kpk)
+    assert len(got) == 48 and dict(got)["listDayStr"] == "2026/12/09" and dict(got)["daySelected"] == "8"
     assert_same_as_recorded(got, registered(es))
