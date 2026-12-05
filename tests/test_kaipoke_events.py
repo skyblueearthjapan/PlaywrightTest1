@@ -202,7 +202,8 @@ def test_add_new_name_sends_observed_bodies_and_returns_key():
                     "isShowPopup": "1"}
     (body,) = sent(kpk, ADD)
     assert body["popupSelectedIndividual"] == "2" and body["popupIndividualName"] == "勉強会"
-    assert body["popupIndividualInternalId"] == "0" and body["popupIndividualPlanActDivision"] == "01"
+    # 12/5 の実地：新しい名前のときは、画面がマスタの選択を disabled にするので送らない
+    assert "popupIndividualInternalId" not in body and body["popupIndividualPlanActDivision"] == "01"
     # 分は MinLeft（0〜5）が 10 分の位、MinRight（0〜9）が 1 分の位
     assert [body[k] for k in ("popupIndividualStartHour", "popupIndividualStartMinLeft",
                               "popupIndividualStartMinRight", "popupIndividualEndHour", "popupIndividualEndMinLeft",

@@ -278,12 +278,16 @@ def event_add_body(ctrls, *, ym, date_str, staff_id, start, end, title) -> list:
         enable = "popupIndividualInternalId"
     else:
         ov.update({"popupSelectedIndividual": "2", "popupIndividualName": title})
-        if any(o["value"] == "0" for o in sel.get("options") or []):
-            ov["popupIndividualInternalId"] = "0"
         enable = "popupIndividualName"  # 画面は selectNewIndividual() で使えるようにする（HTML では disabled）
-    ctrls2 = _with_values([dict(c, disabled=False) if c.get("name") == enable else c for c in ctrls], ov)
+    # 画面の selectNewIndividual() は名前の欄を使えるようにし、マスタの選択を disabled にする（12/5 の実地：
+    # 新しい名前のときは popupIndividualInternalId を送らない）。マスタから選ぶときは名前の欄が disabled のまま
+    off = "popupIndividualInternalId" if enable == "popupIndividualName" else None
+    ctrls2 = _with_values([dict(c, disabled=False) if c.get("name") == enable
+                           else dict(c, disabled=True) if c.get("name") == off else c for c in ctrls], ov)
     body = kp.serialize_controls(ctrls2)
     got = dict(body)
+    if off and off in got:
+        raise kap._Fail(None, "popup_values_not_set")
     if got.get("popupSelectedIndividual") != ov["popupSelectedIndividual"] or got.get(enable) != ov[enable] \
             or got.get("popupIndividualPlanActDivision") != "01":
         raise kap._Fail(None, "popup_values_not_set")
