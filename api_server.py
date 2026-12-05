@@ -28,6 +28,7 @@ VNC/noVNC経由でブラウザ画面をリアルタイム配信します。
     GET  /api/kaipoke/logs   - ログ取得
 """
 
+import re
 import sys
 import os
 import secrets
@@ -423,6 +424,13 @@ def api_expand():
     """月間スケジュール展開 API"""
     global current_task
 
+    # 展開は月全体・全員の上書きで元に戻せない（8/31 の事故）。試しの指定と月の欠けは、押す前に断る（12/5）
+    data = request.get_json(silent=True) or {}
+    if data.get("dryRun") or data.get("dry_run"):
+        return jsonify({"success": False, "error": "expand_has_no_dry_run（展開に試しの段はありません）"}), 400
+    if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(data.get("month") or "")):
+        return jsonify({"success": False, "error": "month_required（month は YYYY-MM で指定してください）"}), 400
+
     with job_state_lock:
         if current_task["running"] or connector_busy():
             return jsonify({
@@ -438,9 +446,8 @@ def api_expand():
         }
 
     try:
-        data = request.get_json() or {}
         apply_request_credentials(data)  # C-3: アプリ内設定の認証情報を反映
-        month = data.get("month", "2026-04")
+        month = data["month"]
 
         clear_stop()  # 非常停止フラグをクリア
         add_log(f"expand 開始 (month={month})")
@@ -2313,6 +2320,9 @@ def kaipoke_run():
             "vnc": { "ready": true, "url": "https://.../novnc/?token=..." }
         }
     """
+    # GAS は閉じている（12/2 PO 決定）。この口は旗も排他（current_task）も通らずに展開・反映を動かすので閉じる（12/5）
+    return jsonify({"success": False, "error": "gone: /api/kaipoke/run は使えません（らく助の /api/expand・/api/apply を使ってください）"}), 410
+
     global job_state
 
     # 既に実行中なら現状を返す（冪等）
