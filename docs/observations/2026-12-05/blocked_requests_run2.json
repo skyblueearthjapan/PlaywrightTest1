@@ -1,0 +1,81 @@
+{
+ "date": "2026-12-05",
+ "run": "second (O-B1/O-D1)",
+ "blocked_kaipoke_requests": [
+  {
+   "t": "2026-12-05T14:02:22.334Z",
+   "decision": "block:not_in_allow_list",
+   "method": "POST",
+   "path": "/observe-selftest-nonexistent"
+  },
+  {
+   "t": "2026-12-05T14:02:26.494Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R1_2.gif"
+  },
+  {
+   "t": "2026-12-05T14:02:26.503Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R8.png"
+  },
+  {
+   "t": "2026-12-05T14:02:26.653Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_shopping.png"
+  },
+  {
+   "t": "2026-12-05T14:02:26.654Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R2_4.png"
+  },
+  {
+   "t": "2026-12-05T14:02:26.686Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R3_4.png"
+  },
+  {
+   "t": "2026-12-05T14:02:26.720Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R7_3.png"
+  },
+  {
+   "t": "2026-12-05T14:03:29.531Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  },
+  {
+   "t": "2026-12-05T14:04:02.760Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  },
+  {
+   "t": "2026-12-05T14:05:20.955Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  },
+  {
+   "t": "2026-12-05T14:06:04.080Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  }
+ ],
+ "blocked_third_party_analytics_posts": 58,
+ "allowed_kaipoke_posts": [
+  "POST /bizhnc/monthlyShiftAssignPopup/doDisplayHelper/",
+  "POST /bizhnc/monthlyShiftAssignPopup/doEditPopup/",
+  "POST /bizhnc/monthlyShiftAssignPopup/validateMonthlyService/",
+  "POST /bizhnc/monthlyShiftsList/ajaxCheckHasRelationHelpers/",
+  "POST /bizhnc/monthlyShiftsList/searchMonthlyShiftsList/",
+  "POST /kaipokebiz/common/COM020101.do"
+ ]
+}

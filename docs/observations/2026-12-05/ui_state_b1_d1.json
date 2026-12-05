@@ -1,0 +1,41 @@
+{
+ "date": "2026-12-05",
+ "how": "second run, same method as ui_state.json (own tab, Fetch allow-list). PO approved using the planned 2-staff rows of 12/7-12/9 read-only.",
+ "row": "user 12872465 / detail 815194616 / 2026-12-08 11:00-11:35 / staff1 4501921 job 03 / staff2 4706128 job 03 / accompany false (all 27 two-staff rows of December have 同行２ empty)",
+ "doEditPopup.lsActDateDto[0]": {"chargeStaff1Id": 4501921, "chargeStaff2Id": 4706128, "chargeStaff1JobDivision": "03", "chargeStaff2JobDivision": "03", "chargeStaff2AccompanyFlag": false, "chargeStaff3AccompanyFlag": false},
+ "O-B1": {
+  "staff2_select_has_-999": true,
+  "jobdivision2_select_has_-999": true,
+  "clear_staff2": {"before": {"s2": "4706128", "j2": "03", "a2": false}, "after": {"s2": "-999", "j2": "-999", "a2": false}},
+  "register_body_fields": 48,
+  "register_body_staff": {"chargeStaff1Id1": "4501921", "chargeStaff1JobDivision1": "03", "chargeStaff2Id1": "-999", "chargeStaff2JobDivision1": "-999", "chargeStaff3Id1": "-999", "chargeStaff3JobDivision1": "-999"},
+  "accompany_field_in_body": "absent",
+  "validateMonthlyService": {"msg": [], "focus": []},
+  "variant_accompany_ticked_first": {
+   "after_clear": {"s2": "-999", "j2": "-999", "a2": true},
+   "register_body_fields": 49,
+   "register_body_staff": {"chargeStaff2Id1": "-999", "chargeStaff2JobDivision1": "-999", "chargeStaff2AccompanyFlag1": "true"},
+   "validateMonthlyService": {"msg": [], "focus": []},
+   "note": "the page does not untick the flag when staff2 is cleared; validate accepts flag=true with staff2=-999. What the server stores needs T-B."
+  },
+  "regisMonthlyShiftsFromPopup": "aborted (2x)"
+ },
+ "O-D1": {
+  "date_change_in_picker": "removeDates 2026/12/08, addDates 2026/12/09 (user has no row on 12/9)",
+  "regisShiftAssign": "daySelected(8) != listDayStr day(9) -> POST ajaxCheckHasRelationHelpers(idMonthlyDetails, daySelected) -> if result!=0 confirm(message) -> validateMonthlyService -> regisMonthlyShiftsFromPopup (one edit, same idMonthlyDetails)",
+  "ajaxCheckHasRelationHelpers": {"result": 1, "message": "8 日のサービスに複数の職員が登録されています。削除すると該当の職員以外の職員の予定も削除されます。よろしいですか？"},
+  "path_without_doDisplayHelper": {
+   "register_body_fields": 48,
+   "body": {"listDayStr": "2026/12/09", "daySelected": "8", "idMonthlyDetails": "815194616", "chargeStaff1Id1": "4501921", "chargeStaff1JobDivision1": "03", "chargeStaff2Id1": "4706128", "chargeStaff2JobDivision1": "03"},
+   "validateMonthlyService": {"msg": [], "focus": []},
+   "note": "staff, job divisions and the accompany checkbox keep the window values"
+  },
+  "doDisplayHelper_after_date_change": {"error": "0", "new_dto": {"enforcementDay": 9, "chargeStaff2AccompanyFlag": false, "chargeStaff3AccompanyFlag": false, "chargeStaff1Id": "absent", "chargeStaff2Id": "absent"}, "page_effect": "staff1/staff2/job selects reset to -999"},
+  "path_with_doDisplayHelper_and_reselect": {
+   "register_body_staff": {"chargeStaff1Id1": "4501921", "chargeStaff1JobDivision1": "03", "chargeStaff2Id1": "4706128", "chargeStaff2JobDivision1": "-999"},
+   "validateMonthlyService": {"msg": [], "focus": []},
+   "note": "staff 4706128 has defaultJobDivision -999, so job2 is lost when reselected after the helper"
+  },
+  "regisMonthlyShiftsFromPopup": "aborted (2x)"
+ }
+}
