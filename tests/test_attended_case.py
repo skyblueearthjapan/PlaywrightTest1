@@ -19,8 +19,8 @@ import tools.attended_case as ac  # noqa: E402
 from tests.test_http_probe import FakeKaipoke  # noqa: E402
 from tests.test_kaipoke_actual import FakeConn, FakeSession, page_html  # noqa: E402
 from tests.test_kaipoke_apply import (  # noqa: E402
-    CHK, DELL, EDIT, ENTRY, REGIS, REL, REL_MULTI, SEARCH, TWO_BEFORE, VALIDATE, add_routes, edit_routes, ej, ej2,
-    paths, plan_row, sent, two_routes)
+    CHANGE_EST, CHK, DELL, EDIT, ENTRY, REGIS, REL, REL_MULTI, SEARCH, TWO_BEFORE, VALIDATE, add_routes,
+    edit_routes, ej, ej2, paths, plan_row, sent, two_routes)
 from tests.test_kaipoke_apply_remaining import new_two_json  # noqa: E402
 
 HEADER = ["職員名１", "職種１", "職員名２", "職種２", "同行２", "職員名３", "職種３", "同行３", "事業所名", "日付", "曜日",
@@ -71,6 +71,13 @@ def run_main(tmp_path, kpk, argv, csvs, status=None):
 
 def step(steps, name, **match):
     return [s for s in steps if s["step"] == name and all(s.get(k) == v for k, v in match.items())]
+
+
+def need_t_c(tmp_path):
+    """T-D・T-E の --write は T-C で足した試しの行に書く（state/T-C.json が要る）"""
+    state = tmp_path / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "T-C.json").write_text("{}", encoding="utf-8")
 
 
 def a_routes():
@@ -316,6 +323,7 @@ D_ON6 = [(6, "09:00", "09:35", "psy-sei", "201", "202")]
 
 
 def test_t_d_moves_by_one_edit_then_revert_moves_back(tmp_path):
+    need_t_c(tmp_path)
     kpk = flow(edit_routes(before=TWO_ON5, first=ej2()), [TWO_ON5, TWO_ON6], {"5001": ej2(), "5003": ej2(day="6")})
     code, steps, text = run_main(tmp_path, kpk, D_ARGS + ["--write"], [csv_of(*D_ON5, other_day=7),
                                                                        csv_of(*D_ON6, other_day=7)])
@@ -345,6 +353,7 @@ E_JUN = [(5, "09:00", "09:35", "psy-jun", "201", "202")]
 
 
 def test_t_e_deletes_then_adds_with_new_grade_then_revert_restores(tmp_path):
+    need_t_c(tmp_path)
     kpk = flow(add_routes(), [TWO_ON5, EMPTY, NEW5],
                {"5001": ej2(est=("02", "01", "01")), "5200": ej2(accompany=False, est=("02", "01", "03"))})
     code, steps, text = run_main(tmp_path, kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_JUN)])
@@ -391,9 +400,15 @@ def test_write_without_dry_run_step_is_refused():
     with pytest.raises(ac.WriteBodyMismatch):
         ac.RecordingTransport._compare("dellMonthlyShiftsFromPopup", [("a", "1")])
     ac.RecordingTransport.expected = [("validateMonthlyService", [("a", "1")])]
+    ac.RecordingTransport.mismatch = []
     with pytest.raises(ac.WriteBodyMismatch) as e:
         ac.RecordingTransport._compare("dellMonthlyShiftsFromPopup", [("a", "1")])
     assert e.value.info["problem"] == "step_differs"
+    # 一度止めたら、その run の後の書き込みは比べずに送らない
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        ac.RecordingTransport._compare("regisMonthlyShiftsFromPopup", [("a", "1")])
+    assert e.value.info["problem"] == "after_blocked" and len(ac.RecordingTransport.mismatch) == 1
+    ac.RecordingTransport.mismatch = []
     ac.RecordingTransport._compare("regisMonthlyShiftsFromPopup", [("a", "1")])
     assert ac.RecordingTransport.writes[0]["matched"] is True
 
@@ -414,6 +429,7 @@ def test_precheck_mismatch_aborts_before_any_write(tmp_path, argv, csv, problem)
 
 
 def test_precheck_t_d_destination_has_row_aborts(tmp_path):
+    need_t_c(tmp_path)
     kpk = flow(edit_routes(before=TWO_ON5, first=ej2()), [TWO_ON5, TWO_ON6], {"5001": ej2(), "5003": ej2(day="6")})
     code, steps, _ = run_main(tmp_path, kpk, D_ARGS + ["--write"], [csv_of(*D_ON5, *D_ON6, other_day=7)])
     ab = step(steps, "abort")[0]
@@ -432,18 +448,36 @@ def revert_a(tmp_path, post_csv, extra=(), status=None):
                          [csv_bytes(staff2="高岡 真由美"), post_csv], status=status)
 
 
-def test_revert_not_restored_keeps_state_and_second_revert_needs_retry(tmp_path):
+def test_revert_only_others_changed_warns_exit5_and_marks_reverted(tmp_path):
+    """対象の方の行は戻ったが、ほかの方の行が変わった（試しの間にだれかが書いた疑い）→ 警告・数字 5・戻し済み"""
     run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
     state = tmp_path / "state"
-    # 対象の方の行は戻ったが、ほかの方の行が変わった（試しの間にだれかが書いた疑い）
+    assert len(json.loads((state / "T-A.json").read_text(encoding="utf-8"))["status_points"]) == 3
     moved = csv_bytes().replace("2026/12/06".encode("cp932"), "2026/12/07".encode("cp932"))
     ran = dict(IDLE, job={"state": "idle", "id": "job-9", "started_at": "2026-12-06T10:00:00"})
     kpk, (code, steps, _) = revert_a(tmp_path, moved, status=ran)
-    assert code == 3 and paths(kpk).count(REGIS) == 1
+    assert code == 5 and paths(kpk).count(REGIS) == 1
     rc = step(steps, "revert_check")[0]
     assert (rc["restored"], rc["target_restored"], rc["rows_equal"]) == (False, True, False)
     assert rc["concurrent_edit_suspected"] is True and rc["others_changed"] == 2 and "diff" in rc
-    assert rc["rpa_ran_during_test"] is True
+    assert rc["rpa_job_ran_during_test"] is True and "rpa_ran_during_test" not in rc
+    w = step(steps, "warning")[0]
+    assert w["reason"] == "concurrent_edit_suspected" and w["others_changed"] == 2
+    assert step(steps, "end")[0]["exit_code"] == 5
+    assert (state / "T-A.reverted.json").exists() and not (state / "T-A.json").exists()
+    assert not (state / "T-A.revert_sent.json").exists()
+
+
+def test_revert_target_not_restored_keeps_state_and_second_revert_needs_retry(tmp_path):
+    run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
+    state = tmp_path / "state"
+    # 送ったが、CSV では対象の方の行がまだ 2 人のまま
+    kpk, (code, steps, _) = revert_a(tmp_path, csv_bytes(staff2="高岡 真由美"))
+    assert code == 3 and paths(kpk).count(REGIS) == 1
+    rc = step(steps, "revert_check")[0]
+    assert (rc["restored"], rc["target_restored"], rc["concurrent_edit_suspected"]) == (False, False, False)
+    assert rc["rpa_job_ran_during_test"] is False and rc["rpa_task_seen_at_checks"] is False
+    assert not step(steps, "warning")
     assert (state / "T-A.json").exists() and (state / "T-A.revert_sent.json").exists()
     # 2 回目の戻しは --retry-revert が無ければ何も送らない
     kpk2, (code, steps, _) = revert_a(tmp_path, csv_bytes())
@@ -451,8 +485,38 @@ def test_revert_not_restored_keeps_state_and_second_revert_needs_retry(tmp_path)
     kpk3, (code, steps, _) = revert_a(tmp_path, csv_bytes(), extra=("--retry-revert",))
     assert code == 0 and paths(kpk3).count(REGIS) == 1
     rc = step(steps, "revert_check")[0]
-    assert rc["restored"] is True and rc["rpa_ran_during_test"] is False
+    assert rc["restored"] is True and rc["rpa_job_ran_during_test"] is False
     assert not (state / "T-A.revert_sent.json").exists() and (state / "T-A.reverted.json").exists()
+
+
+def test_retry_revert_that_sends_nothing_keeps_previous_marker(tmp_path):
+    """L3：--retry-revert（2 回目）で何も送らずに止まったら、前の回の印（attempt 1）を残す"""
+    run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
+    state = tmp_path / "state"
+    revert_a(tmp_path, csv_bytes(staff2="高岡 真由美"))
+    mark = state / "T-A.revert_sent.json"
+    assert json.loads(mark.read_text(encoding="utf-8"))["attempt"] == 1
+    r = b_routes()
+    other = ej2(accompany=False)
+    other["result"]["estimationDtoList"][2]["estimationSelected"] = "02"
+    r[EDIT] = [ej2(accompany=False), ej2(accompany=False), other, ej()]
+    kpk = FakeKaipoke(r)
+    code, steps, _ = run_main(tmp_path, kpk, ARGS + ["--revert", "--write", "--retry-revert"],
+                              [csv_bytes(staff2="高岡 真由美")])
+    assert code == 2 and step(steps, "abort")[0]["reason"] == "write_body_mismatch" and REGIS not in paths(kpk)
+    assert json.loads(mark.read_text(encoding="utf-8"))["attempt"] == 1 and (state / "T-A.json").exists()
+
+
+def test_rpa_activity_is_null_when_a_point_is_unreadable():
+    a = dict(ac.status_view(IDLE))
+    b = ac.status_view(dict(IDLE, job={"state": "idle", "id": "job-2", "started_at": "t"}))
+    gone = {"busy": "rpa_status_unreachable", "error": "URLError"}
+    assert ac.rpa_activity([a, a, a]) == {"rpa_job_ran_during_test": False, "rpa_task_seen_at_checks": False}
+    assert ac.rpa_activity([a, gone, b])["rpa_job_ran_during_test"] is True
+    assert ac.rpa_activity([a, a, gone]) == {"rpa_job_ran_during_test": None, "rpa_task_seen_at_checks": None}
+    assert ac.rpa_activity([None, a]) == {"rpa_job_ran_during_test": None, "rpa_task_seen_at_checks": None}
+    busy = ac.status_view(dict(IDLE, current_task={"running": True, "command": "apply", "started_at": "t"}))
+    assert ac.rpa_activity([a, busy, a])["rpa_task_seen_at_checks"] is True
 
 
 def test_restored_by_rows_even_when_csv_order_differs(tmp_path):
@@ -473,3 +537,113 @@ def test_compare_to_missing_case_is_reported(tmp_path):
 def test_state_dir_is_outside_work_dir_by_default():
     a = ac.parse_args(ARGS)
     assert a.state_dir == "/tmp/attended_state" and not a.state_dir.startswith(str(ac.ROOT).replace("\\", "/"))
+
+
+# -----------------------------------------------------------------------------
+# T-E：削除を送った後の追加・足し直し（業務の欄で比べる）と、T-C の行の守り
+# -----------------------------------------------------------------------------
+
+def e_forward(change_est=None, validate=None, lists=None, edits=None):
+    r = add_routes()
+    if change_est is not None:
+        r[CHANGE_EST] = change_est(r[CHANGE_EST])
+    if validate is not None:
+        r[VALIDATE] = validate
+    return flow(r, lists or [TWO_ON5, EMPTY, NEW5],
+                edits or {"5001": ej2(est=("02", "01", "01")), "5200": ej2(accompany=False, est=("02", "01", "03"))})
+
+
+@pytest.mark.parametrize("case, argv", [("T-D", D_ARGS), ("T-E", E_ARGS)])
+def test_t_d_t_e_write_needs_t_c_state(tmp_path, case, argv):
+    kpk = FakeKaipoke(a_routes())
+    code, steps, _ = run_main(tmp_path, kpk, argv + ["--write"], [])
+    assert code == 2 and step(steps, "abort")[0]["reason"] == "t_c_row_required" and kpk.calls == []
+    assert not (tmp_path / "state" / f"{case}.json").exists()
+
+
+def test_t_e_add_blocked_after_delete_sent_stops_without_readd(tmp_path):
+    """L1：削除を送った後、追加の本文の業務の欄（事業所）が dry_run と違う → 追加も足し直しも送らない"""
+    need_t_c(tmp_path)
+    calls = []
+
+    def wrap(orig):
+        def change_est(data):
+            calls.append(1)
+            j = orig(data)
+            if len(calls) > 3:  # dry_run の追加の 3 回のあと（書く run の追加）
+                j["result"].update(servicePlant="901", servicePlantList=[{"value": "901"}])
+            return j
+        return change_est
+    kpk = e_forward(change_est=wrap)
+    code, steps, text = run_main(tmp_path, kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of()])
+    assert code == 3
+    p = paths(kpk)
+    assert p.count(DELL) == 1 and REGIS not in p
+    wb = step(steps, "write")[0]["write_body_check"]
+    assert [x["what"] for x in wb["sent"]] == ["dellMonthlyShiftsFromPopup"]
+    (b,) = wb["blocked"]
+    assert (b["what"], b["problem"], b["mode"], b["fields"]) == ("regisMonthlyShiftsFromPopup", "body_differs",
+                                                                "after_delete", ["inPopupServicePlant"])
+    assert [x["problem"] for x in wb["refused"]] == ["after_blocked"]  # 足し直しは送らない
+    assert (tmp_path / "state" / "T-E.json").exists() and not step(steps, "abort")
+    assert not any(n in text for n in NAMES)
+
+
+def test_t_e_add_after_delete_with_day_selected_changed_passes_as_soft_diff(tmp_path):
+    """L2：削除の後の一覧で daySelected が替わっても、業務の欄が同じなら送り、soft_diff に出す"""
+    need_t_c(tmp_path)
+    empty = EMPTY.replace('name="daySelected" value=""', 'name="daySelected" value="5"')
+    assert empty != EMPTY
+    kpk = e_forward(lists=[TWO_ON5, empty, NEW5])
+    code, steps, _ = run_main(tmp_path, kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_JUN)])
+    assert code == 0, step(steps, "write")
+    assert paths(kpk).count(REGIS) == 1 and sent(kpk, REGIS)[0]["daySelected"] == "5"
+    wb = step(steps, "write")[0]["write_body_check"]
+    assert wb["blocked"] == [] and wb["refused"] == []
+    d, a = wb["sent"]
+    assert "mode" not in d and (a["mode"], a["soft_diff"]) == ("after_delete", ["daySelected"])
+
+
+def test_t_e_readd_with_original_grade_is_allowed(tmp_path):
+    """追加が送る前に止まった（validate が断った）→ 元の区分での足し直しは、dry_run の追加と区分の欄のほかが同じで、
+    区分の欄が元の行と同じなので送る"""
+    need_t_c(tmp_path)
+    n = []
+
+    def validate(data):
+        n.append(1)
+        return {"msg": ["エラー"], "focus": []} if len(n) == 2 else {"msg": [], "focus": []}
+    kpk = e_forward(validate=validate, lists=[TWO_ON5, EMPTY, BACK5],
+                    edits={"5001": ej2(est=("02", "01", "01")), "5300": ej2(accompany=False, est=("02", "01", "01"))})
+    code, steps, text = run_main(tmp_path, kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_SEI)])
+    assert code == 3
+    w = step(steps, "write")[0]
+    assert w["status"] == "failed" and w["details"][0]["reason"] == "grade_change_rollback"
+    assert paths(kpk).count(DELL) == 1 and paths(kpk).count(REGIS) == 1
+    assert sent(kpk, REGIS)[0]["inPopupEstimate3"] == "01"
+    wb = w["write_body_check"]
+    assert wb["blocked"] == [] and [x.get("mode") for x in wb["sent"]] == [None, "readd"]
+    assert not any(n in text for n in NAMES)
+
+
+def test_readd_compare_refuses_grade_other_than_original():
+    """足し直しの区分の欄が元の行と違えば送らない（区分のほかの業務の欄は dry_run の追加と同じでも）"""
+    R = ac.RecordingTransport
+    orig = [("inPopupEstimate1", "02"), ("inPopupEstimate3", "01"), ("listDayStr", "2026/12/05")]
+    add = [("inPopupEstimate1", "02"), ("inPopupEstimate3", "03"), ("listDayStr", "2026/12/05")]
+    R.expected = [("checkDeleteMonthlyShiftsFromPopup", orig), ("validateMonthlyService", add)]
+    R.writes, R.mismatch, R.refused = [{"what": "dellMonthlyShiftsFromPopup"}], [], []
+    R.adds_after_delete = 2
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        R._compare("regisMonthlyShiftsFromPopup", [("inPopupEstimate1", "02"), ("inPopupEstimate3", "03"),
+                                                   ("listDayStr", "2026/12/05")])
+    assert e.value.info["grade_not_original"] == ["inPopupEstimate3"] and e.value.info["fields"] == []
+    R.mismatch = []
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        R._compare("regisMonthlyShiftsFromPopup", [("inPopupEstimate1", "02"), ("inPopupEstimate3", "01"),
+                                                   ("listDayStr", "2026/12/06")])
+    assert e.value.info["fields"] == ["listDayStr"]
+    R.mismatch = []
+    R._compare("regisMonthlyShiftsFromPopup", [("inPopupEstimate1", "02"), ("inPopupEstimate3", "01"),
+                                               ("listDayStr", "2026/12/05"), ("nameScreen", "x")])
+    assert R.writes[-1]["mode"] == "readd" and R.writes[-1]["soft_diff"] == ["nameScreen"]
