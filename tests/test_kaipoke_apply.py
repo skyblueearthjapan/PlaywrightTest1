@@ -505,7 +505,7 @@ def test_write_then_verify_failure_is_error_and_skips_only_the_same_user(tmp_pat
     assert "stopped" not in res and "stop_reason" not in res
     assert (res["success"], res["failed"], res["skipped"]) == (2, 2, 0)  # 送らなかった行も失敗に数える
     # failed は今までどおり error も含む。unknown（書けたか分からない）と failed_only（本当の失敗）を別に返す
-    assert (res["unknown"], res["failed_only"]) == (1, 0)
+    assert (res["unknown"], res["failed_only"]) == (1, 1)  # 送らなかった行は failed_only に入る
 
 
 def test_exception_after_write_is_error(tmp_path):
