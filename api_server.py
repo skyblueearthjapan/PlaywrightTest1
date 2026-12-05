@@ -9,7 +9,8 @@ VNC/noVNC経由でブラウザ画面をリアルタイム配信します。
     python api_server.py
 
 エンドポイント:
-    POST /api/expand  - 月間スケジュール展開
+    POST /api/expand  - 月間スケジュール展開（async対応）
+    GET  /api/expand/result - 展開の結果取得（ポーリング用）
     POST /api/export  - CSV出力（async対応）
     GET  /api/export/result - CSV出力結果取得（ポーリング用）
     POST /api/apply   - 差分適用
@@ -259,6 +260,16 @@ individual_tasks_result_store = {
     "job_id": None,
 }
 
+# expand(月の展開)結果ストア（12/5・async:true のとき。/api/expand/result でポーリング）
+# job_id = 呼び出し側(CareFlow)発行の相関ID。取り違えをポーリング側で検知できるようにエコーバックする。
+expand_result_store = {
+    "result": None,
+    "completed_at": None,
+    "error": None,
+    "job_id": None,
+    "month": None,
+}
+
 # individual-tasks-apply(イベント書き込み・Phase 3)結果ストア (同上の流儀)
 individual_tasks_apply_result_store = {
     "result": None,
@@ -421,8 +432,12 @@ def api_stop():
 
 @app.route('/api/expand', methods=['POST'])
 def api_expand():
-    """月間スケジュール展開 API"""
-    global current_task
+    """月間スケジュール展開 API
+
+    async: true（任意・12/5）で即応答し、結果は /api/expand/result でポーリングする。
+    job_id（任意）は相関 ID として結果にエコーバックする。async が無ければ従来どおり同期。
+    """
+    global current_task, expand_result_store
 
     # 展開は月全体・全員の上書きで元に戻せない（8/31 の事故）。試しの指定と月の欠けは、押す前に断る（12/5）
     data = request.get_json(silent=True) or {}
@@ -464,19 +479,60 @@ def api_expand():
             "started_at": datetime.now().isoformat(),
         }
 
+    thread_started = False
     try:
         apply_request_credentials(data)  # C-3: アプリ内設定の認証情報を反映
         month = data["month"]
+        async_mode = bool(data.get("async", False))
+        job_id = str(data.get("job_id") or "") or None
 
         clear_stop()  # 非常停止フラグをクリア
-        add_log(f"expand 開始 (month={month})")
-        print(f"\n=== API: expand 開始 (month={month}) ===")
+        add_log(f"expand 開始 (month={month}, async={async_mode})")
+        print(f"\n=== API: expand 開始 (month={month}, async={async_mode}) ===")
 
         # headed=Trueで実行（VNCで見えるように）
         headless = data.get("headless", False)
-        result = expand_with_engine(run_expand, month=month, headless=headless, mode=mode,
-                                    user_ids=[str(u) for u in user_ids] if user_ids is not None else None,
-                                    limit=limit, log=add_log)
+        run_kwargs = dict(month=month, headless=headless, mode=mode,
+                          user_ids=[str(u) for u in user_ids] if user_ids is not None else None,
+                          limit=limit, log=add_log)
+
+        if async_mode:
+            # スレッド起動前に store を初期化する（起動直後のポーリングが前回の結果を拾わないように）
+            with job_state_lock:
+                expand_result_store = {"result": None, "completed_at": None, "error": None,
+                                       "job_id": job_id, "month": month}
+
+            def run_expand_async():
+                global current_task, expand_result_store
+                try:
+                    res = expand_with_engine(run_expand, **run_kwargs)
+                    add_log(f"expand 完了: { {k: v for k, v in res.items() if k != 'users'} }")
+                    stored = {"result": res, "error": None}
+                except ExpandRefused as e:
+                    add_log(f"expand 断り: {e.reason}")
+                    stored = {"result": None, "error": str(e)}
+                except Exception as e:
+                    add_log(f"expand エラー: {e}")
+                    print(f"エラー: {e}")
+                    stored = {"result": None, "error": str(e)}
+                # 結果を置いてから空ける（間のポーリングが no_result を見ないように）
+                with job_state_lock:
+                    expand_result_store = {**stored, "completed_at": datetime.now().isoformat(),
+                                           "job_id": job_id, "month": month}
+                    current_task = {"running": False, "command": None, "started_at": None}
+
+            threading.Thread(target=run_expand_async, daemon=True).start()
+            thread_started = True
+            return jsonify({
+                "success": True,
+                "async": True,
+                "status": "started",
+                "job_id": job_id,
+                "month": month,
+                "message": "展開を開始しました。/api/expand/result でポーリングしてください。",
+            })
+
+        result = expand_with_engine(run_expand, **run_kwargs)
 
         # 記録に利用者のお名前（users[]）は書かない
         add_log(f"expand 完了: { {k: v for k, v in result.items() if k != 'users'} }")
@@ -498,8 +554,38 @@ def api_expand():
         }), 500
 
     finally:
-        with job_state_lock:
-            current_task = {"running": False, "command": None, "started_at": None}
+        # スレッドを起こしたときはスレッドの中で空ける。それ以外（同期・起こす前の例外）はここで空ける
+        if not thread_started:
+            with job_state_lock:
+                current_task = {"running": False, "command": None, "started_at": None}
+
+
+@app.route('/api/expand/result', methods=['GET'])
+def api_expand_result():
+    """月の展開の結果を取得（ポーリング用・12/5）
+
+    - status=running: まだ実行中
+    - status=completed: 完了（result あり。users[] にお名前と結果）
+    - status=failed: エラーで終了（error あり）
+    - status=no_result: まだ一度も実行されていない（RPA 再起動後を含む）
+    job_id は起動時に渡された相関 ID のエコーバック。呼び出し側は一致を確かめること。
+    """
+    with job_state_lock:
+        running = current_task.get("running", False) and current_task.get("command") == "expand"
+        started_at = current_task.get("started_at")
+        store = dict(expand_result_store)
+
+    base = {"job_id": store.get("job_id"), "month": store.get("month")}
+    if running:
+        return jsonify({"success": True, "status": "running", "started_at": started_at, **base})
+    if store.get("error"):
+        return jsonify({"success": False, "status": "failed", "error": store["error"],
+                        "completed_at": store.get("completed_at"), **base})
+    if store.get("result") is not None:
+        return jsonify({"success": True, "status": "completed", "result": store["result"],
+                        "completed_at": store.get("completed_at"), **base})
+    return jsonify({"success": False, "status": "no_result", **base,
+                    "message": "expand の結果がありません。先に /api/expand を async で呼び出してください。"})
 
 
 STALE_CSV_ERROR = "CSV が更新されませんでした (stale)"
