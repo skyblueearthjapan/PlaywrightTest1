@@ -67,9 +67,17 @@ _ALLOWED_EVENTS = [
     ("POST", r"/bizhnc/staffSchedule/deleteIndividualMonthlyShiftAssign/?"),
 ]
 
+# 月の展開（週間訪問パターンから展開・旗 engine.expand）の送り先：一覧の読み取りと展開の送信だけ。
+# 一覧の入口（GET）は接続の画面（page）で開くので入れない（lib/kaipoke_expand.py）
+_ALLOWED_EXPAND = [
+    ("POST", r"/bizhnc/monthlyShiftsList/searchMonthlyShiftsList/?"),
+    ("POST", r"/bizhnc/monthlyShiftsList/doDeployWeeklyShiftAssign/?"),
+]
+
 # 書き込みの送り先（write=True のときだけ送る）
 _WRITE_PATHS = re.compile(r"/(regisMonthlyShiftsFromPopup|dellMonthlyShiftsFromPopup|updateCareRecordForm"
-                          r"|addIndividualMonthlyShiftAssign|deleteIndividualMonthlyShiftAssign)/?$")
+                          r"|addIndividualMonthlyShiftAssign|deleteIndividualMonthlyShiftAssign"
+                          r"|doDeployWeeklyShiftAssign)/?$")
 
 
 def _form_values(text) -> list:

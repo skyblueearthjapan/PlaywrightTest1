@@ -80,6 +80,14 @@ def has_next_user(page) -> bool:
         return False
 
 
+def get_current_user_id(page) -> str:
+    """表示中の利用者の内部 ID（#monthlyShiftsForm の userId）。読めなければ空"""
+    try:
+        return (page.locator("#monthlyShiftsForm input[name='userId']").first.input_value(timeout=2000) or "").strip()
+    except Exception:
+        return ""
+
+
 def click_next_user(page) -> bool:
     """
     「次へ」リンクをクリックして次の利用者に移動
@@ -177,7 +185,8 @@ def expand_weekly_pattern(page, dialog_tracker: dict) -> str:
         return "failed"
 
 
-def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = False) -> dict:
+def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = False,
+               max_users: int | None = None, user_ids=None) -> dict:
     """
     Block 1: 全利用者に対して週間パターンを展開
 
@@ -185,6 +194,9 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
         month: 対象月（"2026-04" 形式）
         headless: ヘッドレスモードで実行するか
         dry_run: テスト実行（実際の展開は行わない）
+        max_users: 先頭から何人まで展開するか（None＝全員。立ち会いの比べのため）
+        user_ids: 展開する利用者の内部 ID の並び（None＝全員）。ほかの利用者は「次へ」で通り過ぎるだけで、
+                  users[] に載せない。全員を見つけたら止める。見つからなかった ID は not_found に入れる
 
     Returns:
         dict: 実行結果
@@ -209,6 +221,9 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
         },
         "users": [],
     }
+
+    wanted = {str(u) for u in user_ids} if user_ids is not None else None
+    done_ids = set()
 
     with sync_playwright() as p:
         browser, context, page = create_browser_context(p, headless=headless)
@@ -235,6 +250,7 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
             print("")
 
             user_index = 1
+            visited = 0
 
             while True:
                 # 非常停止チェック
@@ -243,6 +259,14 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
                     print(f"（{user_index - 1}人目まで処理済み）")
                     result["stopped"] = True
                     break
+
+                visited += 1
+                current_id = get_current_user_id(page) if wanted is not None else None
+                if wanted is not None and current_id not in wanted:
+                    # 指定の外の利用者は押さずに通り過ぎる
+                    if visited >= MAX_USERS or not _go_next(page):
+                        break
+                    continue
 
                 result["total"] += 1
                 user_name = get_current_user_info(page)
@@ -270,26 +294,27 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
                     result["failed"] += 1
                     print("  → 展開失敗")
 
-                result["users"].append({
-                    "index": user_index,
-                    "name": user_name,
-                    "status": status,
-                })
+                entry = {"index": user_index, "name": user_name, "status": status}
+                if wanted is not None:
+                    entry["user_id"] = current_id
+                    done_ids.add(current_id)
+                result["users"].append(entry)
 
-                # 最後の利用者かチェック（「次へ」リンクの有無）
-                if not has_next_user(page):
-                    print(f"\n最後の利用者に到達しました（「次へ」リンクなし）")
+                if wanted is not None and done_ids >= wanted:
+                    print("\n指定の利用者を全員処理しました")
+                    break
+                if max_users is not None and result["total"] >= max_users:
+                    print(f"\n指定の人数（{max_users}人）を処理しました")
                     break
 
-                # 次の利用者へ
-                if not click_next_user(page):
-                    print("「次へ」リンクのクリックに失敗しました")
+                # 最後の利用者かチェック・次の利用者へ
+                if not _go_next(page):
                     break
 
                 user_index += 1
 
                 # 安全リミット
-                if user_index > MAX_USERS:
+                if user_index > MAX_USERS or visited >= MAX_USERS:
                     print(f"警告: 利用者数が{MAX_USERS}を超えたため停止")
                     break
 
@@ -307,7 +332,20 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
             context.close()
             browser.close()
 
+    if wanted is not None:
+        result["not_found"] = sorted(wanted - done_ids)
     return result
+
+
+def _go_next(page) -> bool:
+    """「次へ」で次の利用者へ。最後の利用者（リンクなし）かクリックの失敗なら False"""
+    if not has_next_user(page):
+        print("\n最後の利用者に到達しました（「次へ」リンクなし）")
+        return False
+    if not click_next_user(page):
+        print("「次へ」リンクのクリックに失敗しました")
+        return False
+    return True
 
 
 if __name__ == "__main__":

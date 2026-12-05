@@ -430,6 +430,16 @@ def api_expand():
         return jsonify({"success": False, "error": "expand_has_no_dry_run（展開に試しの段はありません）"}), 400
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(data.get("month") or "")):
         return jsonify({"success": False, "error": "month_required（month は YYYY-MM で指定してください）"}), 400
+    # 旗 engine.expand（既定 rpa）。mode・user_ids・limit・allow_past は任意（12/5・lib/kaipoke_expand.py）
+    from lib.kaipoke_expand import MODES, ExpandRefused, expand_with_engine
+    mode, user_ids, limit = data.get("mode"), data.get("user_ids"), data.get("limit")
+    if mode is not None and mode not in MODES:
+        return jsonify({"success": False, "error": f"mode_unknown（mode は {' / '.join(MODES)}）"}), 400
+    if user_ids is not None and (not isinstance(user_ids, list) or not user_ids
+                                 or not all(re.fullmatch(r"\d+", str(u)) for u in user_ids)):
+        return jsonify({"success": False, "error": "user_ids_invalid（利用者の内部 ID の並び）"}), 400
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 1):
+        return jsonify({"success": False, "error": "limit_invalid（1 以上の整数）"}), 400
 
     with job_state_lock:
         if current_task["running"] or connector_busy():
@@ -455,13 +465,20 @@ def api_expand():
 
         # headed=Trueで実行（VNCで見えるように）
         headless = data.get("headless", False)
-        result = run_expand(month=month, headless=headless)
+        result = expand_with_engine(run_expand, month=month, headless=headless, mode=mode,
+                                    user_ids=[str(u) for u in user_ids] if user_ids is not None else None,
+                                    limit=limit, allow_past=bool(data.get("allow_past")), log=add_log)
 
-        add_log(f"expand 完了: {result}")
+        # 記録に利用者のお名前（users[]）は書かない
+        add_log(f"expand 完了: { {k: v for k, v in result.items() if k != 'users'} }")
         return jsonify({
             "success": True,
             "result": result,
         })
+
+    except ExpandRefused as e:
+        add_log(f"expand 断り: {e.reason}")
+        return jsonify({"success": False, "error": str(e)}), 400
 
     except Exception as e:
         add_log(f"expand エラー: {e}")

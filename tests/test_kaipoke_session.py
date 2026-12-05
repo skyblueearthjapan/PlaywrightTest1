@@ -16,10 +16,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import lib.kaipoke_session as ks  # noqa: E402
 
 # 旗の既定（段階 4 で予定の反映の旗 apply_* を、段階 5 でイベントの書き込みの旗 events_write を、
-# 段階 6 で apply_two_staff・apply_grade_change を足した）
+# 段階 6 で apply_two_staff・apply_grade_change を、月の展開の旗 expand を足した）
 ALL_RPA = {"export": "rpa", "events_read": "rpa", "actual": "rpa", "care_record": "rpa", "events_write": "rpa",
            "apply_edit_staff": "rpa", "apply_edit_time": "rpa", "apply_delete": "rpa", "apply_add": "rpa",
-           "apply_date_change": "rpa", "apply_two_staff": "rpa", "apply_grade_change": "rpa"}
+           "apply_date_change": "rpa", "apply_two_staff": "rpa", "apply_grade_change": "rpa", "expand": "rpa"}
 
 SECRET = "pw-SECRET-xyz"
 # 昼（JST 12:00）＝夜に閉じる時間の外
