@@ -1084,3 +1084,13 @@ def test_grade_change_flag_rpa_keeps_user_on_rpa():
     c = grade_corr()
     http, rpa = kap.plan_routes([c], {op: "http" for op in ks.APPLY_ENGINE_OPS if op != "apply_grade_change"})
     assert http == [] and rpa == [c]
+
+
+def test_grade_change_with_move_target_already_present_is_not_treated_as_applied(monkeypatch):
+    """レビューの指摘（12/5）：区分の変更で新しい行がもうあっても、区分を比べていないので済みにしない"""
+    outs = iter([({"o": "done"}, None), ({"o": "already", "message": ""}, None)])
+    monkeypatch.setattr(kap, "_step", lambda job, fn: next(outs))
+    c = grade_corr(start_time_to="10:00", end_time_to="10:35")
+    d, sig = kap.move(None, "202612", "u1", "利用者", c, dry_run=False, grade=True)
+    assert (d["status"], d["reason"]) == ("failed", "add_failed_nothing_deleted")
+    assert d["message"].startswith("grade_change_target_row_exists") and sig is None

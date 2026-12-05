@@ -822,6 +822,10 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
         if a["o"] == "fail":
             return D("failed", "add_failed_nothing_deleted", a["message"]), sig
         if a["o"] == "already":
+            if grade:
+                # 足す段の重なりの判定は日・時刻・職員だけで、区分（サービス内容）を比べない。
+                # 古い区分のままの行を「済み」と取り違えないよう、何も書かずに止めて人が見る（レビューの指摘・12/5）
+                return D("failed", "add_failed_nothing_deleted", "grade_change_target_row_exists; 区分を目で確かめる"), None
             # 新しい行がもうある。元の行も残っていれば、どちらを消すかは人が見る（ここでは何も消さない）
             x, sig = _step(job, lambda t: exists_op(t, ym, uid, *old))
             if x["o"] != "done":
