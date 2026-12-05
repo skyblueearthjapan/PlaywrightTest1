@@ -62,7 +62,8 @@ def test_new_flags_default_to_rpa():
 def test_unobserved_cases_stay_on_rpa_even_when_all_flags_are_http():
     """今の既定（HTTP_OBSERVED が全部 False）：新しい旗を http にしても振り分けは今と同じ"""
     assert not any(kap.HTTP_OBSERVED.values()) and kap.PSYCHIATRIC_30MIN_DIVISION is None
-    assert all(v is None for v in kap.ACCOMPANY_ON_SELECT.values())
+    # 12/5 の観察（O-A2・O-C1）で入れた値。O-B1 は未実施なので edit_remove は None のまま
+    assert kap.ACCOMPANY_ON_SELECT == {"edit_add": "keep", "edit_remove": None, "new_row": "keep"}
     for c in CASES:
         assert kap.route(c) is None
     http, rpa = kap.plan_routes(CASES, ALL_HTTP)
@@ -156,14 +157,47 @@ def test_add_staff2_refuses_when_accompany_default_is_unobserved(tmp_path, monke
     assert res["details"][0]["message"].startswith("rerouted_to_rpa: accompany_default_unobserved:edit_add")
 
 
-def test_add_staff2_refuses_when_popup_has_no_staff2_field(tmp_path, monkeypatch):
+def test_add_staff2_when_popup_has_no_staff2_keys_like_real_single_row(tmp_path, monkeypatch):
+    """12/5 の O-A1：実際の 1 人の行の窓には chargeStaff2Id・chargeStaff2JobDivision の鍵が無い（印の鍵だけ）。
+    鍵が無いのは「2 人目なし」と同じに扱い、2 人目を足して送る"""
     observe(monkeypatch, "two_staff_change")
     from tests.test_http_probe import FakeKaipoke
     j = ej()
-    del j["monthly"]["lsActDateDto"][0]["chargeStaff2Id"]
+    for k in ("chargeStaff2Id", "chargeStaff2JobDivision", "chargeStaff3Id", "chargeStaff3JobDivision"):
+        del j["monthly"]["lsActDateDto"][0][k]
+    kpk = FakeKaipoke(edit_routes(first=j, after=AFTER_TWO, after_json=ej2(accompany=False)))
+    res, rpa, _ = run(tmp_path, kpk, [ADD2])
+    d = res["details"][0]
+    assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls
+    (body,) = sent(kpk, REGIS)
+    assert (body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"]) == ("202", "07")
+    assert (body["chargeStaff3Id1"], body["chargeStaff3JobDivision1"]) == ("-999", "-999")
+    assert "chargeStaff2AccompanyFlag1" not in body
+
+
+@pytest.mark.parametrize("shape", ["no_accompany_key", "staff2_id_empty", "no_rows", "rows_not_list"])
+def test_add_staff2_refuses_when_popup_shape_is_unexpected(tmp_path, monkeypatch, shape):
+    """窓の形が見たものと違えば推し量らずに RPA へ回す（印の鍵が無い・鍵があって空＝本文に職員 2 が出ない・
+    行が無い）"""
+    observe(monkeypatch, "two_staff_change")
+    from tests.test_http_probe import FakeKaipoke
+    j = ej()
+    d0 = j["monthly"]["lsActDateDto"][0]
+    if shape == "no_accompany_key":
+        del d0["chargeStaff2AccompanyFlag"]
+    elif shape == "staff2_id_empty":
+        d0["chargeStaff2Id"] = ""
+    else:
+        # 行の無い窓は時刻も 1 人目も読めない。2 人目の守りの手前で止まり、送らない（RPA へも回さない）
+        j["monthly"]["lsActDateDto"] = [] if shape == "no_rows" else {"0": d0}
     kpk = FakeKaipoke(edit_routes(first=j, after=AFTER_TWO))
     res, rpa, _ = run(tmp_path, kpk, [ADD2])
-    assert REGIS not in paths(kpk) and res["details"][0]["message"].startswith("rerouted_to_rpa: staff2_field_absent")
+    assert REGIS not in paths(kpk) and VALIDATE not in paths(kpk)
+    msg = res["details"][0]["message"]
+    if shape in ("no_accompany_key", "staff2_id_empty"):
+        assert msg.startswith("rerouted_to_rpa: staff2_field_absent") and len(rpa.calls) == 1
+    else:
+        assert res["details"][0]["status"] == "failed" and not rpa.calls
 
 
 def test_add_staff2_already_present_is_skipped(tmp_path, monkeypatch):

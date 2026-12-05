@@ -148,9 +148,9 @@ HTTP_OBSERVED = {
 # 画面で職員 2 を選んだ・空にしたときの同行の印（O-A2・O-B1・O-C1 で見る）。None＝未観察（送らない）、
 # "keep"＝画面は印を触らない（窓の値のまま送る）、"true"／"false"＝画面がその値にする（同じ値で送る）
 ACCOMPANY_ON_SELECT = {
-    "edit_add": None,     # A：1 人の行の窓で職員 2 を選ぶ
-    "edit_remove": None,  # B：2 名訪問の行の窓で職員 2 を空にする
-    "new_row": None,      # C・D・E：追加の窓で職員 2 を選ぶ
+    "edit_add": "keep",   # A：1 人の行の窓で職員 2 を選ぶ（12/5 の O-A2：画面は印に触らない・未チェックは本文に出ない）
+    "edit_remove": None,  # B：2 名訪問の行の窓で職員 2 を空にする（O-B1 は未実施）
+    "new_row": "keep",    # C・D・E：追加の窓で職員 2 を選ぶ（12/5 の O-C1：既定は未チェック・本文に出ない）
 }
 
 # 精神の 30 分ちょうどの inPopupEstimationTimeDivision の値（§5 Q3：PO・事業所が決める）。None の間は送らない。
@@ -487,9 +487,14 @@ def _open_checked(t, entry, start, end, two=False, staff2_names=(), *, staff2_mo
             raise _Unsupported("staff3_without_staff2")
         if staff2_mode == "keep":
             raise _Fail(None, "staff2_not_in_row")
-        d0 = ((M.get("lsActDateDto") or [{}])[0] or {})
-        if staff2_mode == "add" and (d0.get("chargeStaff2Id", "") == "" or "chargeStaff2AccompanyFlag" not in d0):
-            # 1 人の行の窓に職員 2 の欄が無いと、本文に職員 2 が出ない（仕様 U3・O-A1 で見る）
+        dtos = M.get("lsActDateDto")
+        d0 = dtos[0] if isinstance(dtos, list) and len(dtos) == 1 else None
+        # 12/5 の O-A1：実際の 1 人の行の窓には chargeStaff2Id・chargeStaff2JobDivision の鍵が無く、
+        # chargeStaff2AccompanyFlag（false）だけがある。鍵が無いのは「2 人目なし」（-999）と同じで、本文は
+        # chargeStaff2Id1・chargeStaff2JobDivision1 を出す（O-A2 の 48 項目と同じ）。窓の形が違うとき
+        # （行が無い・印の鍵が無い・鍵があって空＝本文に職員 2 が出ない）は推し量らずに RPA へ回す
+        if staff2_mode == "add" and (not isinstance(d0, dict) or "chargeStaff2AccompanyFlag" not in d0
+                                     or d0.get("chargeStaff2Id") == ""):
             raise _Unsupported("staff2_field_absent")
         return R, M, cur, lday, raw
     if len(ids) > 1 and ids[1] and ids[1] != raw["chargeStaff2Id"]:
