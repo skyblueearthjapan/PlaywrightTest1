@@ -97,12 +97,13 @@ def test_dry_run_only_never_writes_and_prints_route_and_body(tmp_path):
     before = dict(kap.HTTP_OBSERVED)
     code, steps, text = run_main(tmp_path, kpk, ARGS, [csv_bytes()])
     assert code == 0 and REGIS not in paths(kpk)
-    assert kap.HTTP_OBSERVED == before and not any(before.values())  # プロセスの中で戻した・既定は False のまま
+    assert kap.HTTP_OBSERVED == before  # プロセスの中で戻した（ファイルの既定のまま）
     assert [s["step"] for s in steps] == ["start", "status", "target", "csv", "precheck", "route", "dryrun",
                                           "note", "end"]
     r = step(steps, "route")[0]
+    # 12/6 の T-A・T-B から two_staff_change はリポジトリの既定でも True
     assert (r["kind"], r["flags"], r["repo_default_route"]) == ("apply_two_staff_change", ["apply_two_staff_change"],
-                                                                 "rpa")
+                                                                 "apply_two_staff_change")
     assert (r["with_forced_flags"], r["with_prod_flags"]) == ("http", "rpa")
     d = step(steps, "dryrun")[0]
     assert d["status"] == "success" and d["details"][0]["user"] == "target"
@@ -194,11 +195,12 @@ KW = dict(user="青栁あい", staff1="熊澤妙子", staff2="高岡真由美", 
 def test_cases_route_to_http_only_when_observed_in_process(case, revert, kind, flags):
     c = ac.build_correction(case, revert, **KW)
     keys = ac.CASES[case][1 if revert else 0]
-    if keys:
-        assert kap.route(c) is None  # リポジトリの既定（観察前）は RPA
+    repo = dict(kap.HTTP_OBSERVED)
+    # リポジトリの既定（12/6 の試しの後）：T-A・T-B・T-C・T-E は確かめたので http、T-D は効かなかったので RPA
+    assert kap.route(c) == (None if case == "T-D" else (kind, flags))
     with ac.forced_observed(keys):
         assert kap.route(c) == (kind, flags)
-    assert not any(kap.HTTP_OBSERVED.values())
+    assert kap.HTTP_OBSERVED == repo
 
 
 def test_t_d_uses_one_edit_move_and_t_b_shape_matches_t_a_revert():

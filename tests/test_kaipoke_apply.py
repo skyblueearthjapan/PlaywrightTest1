@@ -287,7 +287,10 @@ def test_apply_flags_are_saved_and_validated():
     (corr(action="edit", date_to="6", staff1_to="宇田川優莉"), None),  # 変更で日が変わる
     (corr(action="delete", date_from="x"), None),
 ])
-def test_classify(c, want):
+def test_classify(c, want, monkeypatch):
+    # 段階 6 の決まり（12/5 の観察の旗がどれも False のとき）。12/6 から True の旗の振り分けは
+    # tests/test_kaipoke_apply_remaining.py の test_repo_default_observed_only_what_attended_tests_proved
+    monkeypatch.setattr(kap, "HTTP_OBSERVED", {k: False for k in kap.HTTP_OBSERVED})
     assert kap.classify(c) == want
 
 
@@ -994,7 +997,10 @@ def two_routes(after_staff=("201", "202"), after_time="09:00 ～ 09:35", after_j
     (two_corr(staff2_to="宇田川優莉", business_type="介護保険"), None),
     (two_corr(staff2_to="宇田川優莉", grade_change=True, service_type_from="精神基本療養費Ⅰ・准看"), None),
 ])
-def test_classify_two_staff(c, want):
+def test_classify_two_staff(c, want, monkeypatch):
+    # 段階 6 の決まり（12/5 の観察の旗がどれも False のとき）。12/6 から True の旗の振り分けは
+    # tests/test_kaipoke_apply_remaining.py の test_repo_default_observed_only_what_attended_tests_proved
+    monkeypatch.setattr(kap, "HTTP_OBSERVED", {k: False for k in kap.HTTP_OBSERVED})
     assert kap.classify(c) == want
 
 
@@ -1187,7 +1193,10 @@ def grade_corr(**kw):
     (grade_corr(staff2_from="高岡真由美", staff2_to="高岡真由美"), None),
     (grade_corr(business_type="介護保険"), None),
 ])
-def test_classify_grade_change(c, want):
+def test_classify_grade_change(c, want, monkeypatch):
+    # 段階 6 の決まり（12/5 の観察の旗がどれも False のとき）。12/6 から True の旗の振り分けは
+    # tests/test_kaipoke_apply_remaining.py の test_repo_default_observed_only_what_attended_tests_proved
+    monkeypatch.setattr(kap, "HTTP_OBSERVED", {k: False for k in kap.HTTP_OBSERVED})
     assert kap.classify(c) == want
 
 

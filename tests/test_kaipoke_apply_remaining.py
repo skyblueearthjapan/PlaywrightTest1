@@ -60,9 +60,35 @@ def test_new_flags_default_to_rpa():
     assert set(NEW_OPS) <= set(ks.APPLY_ENGINE_OPS) and "events_delete" in ks.ENGINE_OPS
 
 
-def test_unobserved_cases_stay_on_rpa_even_when_all_flags_are_http():
-    """今の既定（HTTP_OBSERVED が全部 False）：新しい旗を http にしても振り分けは今と同じ"""
-    assert not any(kap.HTTP_OBSERVED.values()) and kap.PSYCHIATRIC_30MIN_DIVISION is None
+def unobserve(monkeypatch):
+    monkeypatch.setattr(kap, "HTTP_OBSERVED", {k: False for k in kap.HTTP_OBSERVED})
+
+
+def test_repo_default_observed_only_what_attended_tests_proved():
+    """12/6 の立ち会いの試しで確かめたもの（A・B＝T-A・T-B、C・E＝T-C・T-E）だけが True。D（T-D は効かなかった・
+    足してから消す順は未試験）・F・G・H は False のまま"""
+    assert kap.HTTP_OBSERVED == {"two_staff_change": True, "two_staff_add": True, "two_staff_add_first": False,
+                                 "two_staff_move": False, "psychiatric_30min": False, "three_staff": False,
+                                 "care_insurance": False}
+    assert kap.PSYCHIATRIC_30MIN_DIVISION is None
+    assert [kap.route(c) for c in CASES] == [
+        ("apply_two_staff_change", ("apply_two_staff_change",)),
+        ("apply_two_staff_change", ("apply_two_staff_change",)),
+        ("apply_two_staff_add", ("apply_two_staff_add",)),
+        None,                                                              # D：RPA のまま
+        ("apply_grade_change", ("apply_grade_change", "apply_two_staff_add")),
+        None, None]
+    # D は日だけ替える形でも、日と時刻を替える形でも RPA。E でも日・開始が替わる（足してから消す）形は RPA
+    assert kap.route(MOVE_TWO.__class__(**{**MOVE_TWO.__dict__, "start_time_to": "10:00", "end_time_to": "10:35"})) is None
+    assert kap.route(GRADE_TWO.__class__(**{**GRADE_TWO.__dict__, "action": "date_change", "date_to": "6"})) is None
+    assert kap.route(GRADE_TWO.__class__(**{**GRADE_TWO.__dict__, "start_time_to": "10:00",
+                                          "end_time_to": "10:35"})) is None
+
+
+def test_unobserved_cases_stay_on_rpa_even_when_all_flags_are_http(monkeypatch):
+    """HTTP_OBSERVED が全部 False なら：新しい旗を http にしても振り分けは今と同じ"""
+    unobserve(monkeypatch)
+    assert kap.PSYCHIATRIC_30MIN_DIVISION is None
     # 12/5 の観察（O-A2・O-B1・O-C1）で入れた値：画面はどれも同行の印に触らない
     assert kap.ACCOMPANY_ON_SELECT == {"edit_add": "keep", "edit_remove": "keep", "new_row": "keep"}
     for c in CASES:
@@ -71,8 +97,9 @@ def test_unobserved_cases_stay_on_rpa_even_when_all_flags_are_http():
     assert http == [] and rpa == CASES
 
 
-def test_unobserved_cases_call_run_auto_apply_unchanged(tmp_path):
+def test_unobserved_cases_call_run_auto_apply_unchanged(tmp_path, monkeypatch):
     from tests.test_kaipoke_apply import Boom, Recorder, write_sheet
+    unobserve(monkeypatch)
     rpa = Recorder()
     sheet = write_sheet(tmp_path, CASES)
     kap.apply_with_engine(rpa, correction_sheet=sheet, month="2026-12", headless=True, dry_run=False,
@@ -364,7 +391,7 @@ def dc_two_routes(**over):
 
 
 def test_move_two_person_row_adds_two_then_deletes_two(tmp_path, monkeypatch):
-    observe(monkeypatch, "two_staff_add")
+    observe(monkeypatch, "two_staff_add", "two_staff_add_first")
     from tests.test_http_probe import FakeKaipoke
     kpk = FakeKaipoke(dc_two_routes())
     res, _, _ = run(tmp_path, kpk, [MOVE_TWO])
@@ -379,7 +406,7 @@ def test_move_two_person_row_adds_two_then_deletes_two(tmp_path, monkeypatch):
 
 
 def test_move_two_person_row_refuses_before_any_write_without_accompany_observation(tmp_path, monkeypatch):
-    observe(monkeypatch, "two_staff_add", accompany=None)
+    observe(monkeypatch, "two_staff_add", "two_staff_add_first", accompany=None)
     from tests.test_http_probe import FakeKaipoke
     kpk = FakeKaipoke(dc_two_routes())
     res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
@@ -389,7 +416,7 @@ def test_move_two_person_row_refuses_before_any_write_without_accompany_observat
 
 def test_move_three_person_row_is_rerouted_before_add(tmp_path, monkeypatch):
     """3 人の行は足す側が 3 人目を持てないので、F の旗があっても日の変更は RPA"""
-    observe(monkeypatch, "two_staff_add", "three_staff")
+    observe(monkeypatch, "two_staff_add", "two_staff_add_first", "three_staff")
     from tests.test_http_probe import FakeKaipoke
     r = dc_two_routes()
     r[EDIT] = [ej2(staff3="204")] + r[EDIT][1:]

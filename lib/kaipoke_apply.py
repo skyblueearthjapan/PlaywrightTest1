@@ -26,7 +26,9 @@ _Unsupported で利用者ごと RPA へ回す）。分からない本文の欄�
   apply_two_staff_add     C・D・E：2 名訪問の追加、2 名訪問の日の変更・請求区分の変更（足して消す）。
                           D・E は apply_date_change／apply_grade_change も http のときだけ。
                           D で日だけを替えるときは、HTTP_OBSERVED["two_staff_move"] なら画面と同じく同じ明細の
-                          編集 1 回（12/5 の O-D1）を先に使う。日のほかも替えるときは今までどおり足して消す
+                          編集 1 回（12/5 の O-D1）を先に使う。日のほかも替えるときは今までどおり足して消す。
+                          足してから消す順（D と、日・開始も替わる E）は HTTP_OBSERVED["two_staff_add_first"]
+                          も要る（12/6：C・E は T-C・T-E で確かめた。D は T-D の編集 1 回が効かず、足して消すは未試験）
   apply_psychiatric_30min H：精神の 30 分ちょうど（本文に inPopupEstimationTimeDivision が付く）。値は
                           PSYCHIATRIC_30MIN_DIVISION（PO・事業所が決める。None の間は送らない）と同じときだけ送る
   apply_three_staff       F：3 人の行（窓で職員 3 がいると分かる）。その場の編集と削除で、職員 3 は窓の値のまま
@@ -140,12 +142,13 @@ CARE_INS = "01"     # 介護（仕様 §2-2 の insuranceDivision。一覧の on
 # 「…複数の職員が登録されています。削除すると該当の職員以外の職員の予定も削除されます。よろしいですか？」の一部
 _MULTI_STAFF_WARNING = "複数の職員が登録されています"
 
-# 実地で確かめた形か（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md §2・§6）。False の間は、旗が http
+# 実地で確かめた形か（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md §2・§6・§8）。False の間は、旗が http
 # でもその行を RPA に回す。観察（読むだけ）と立ち会いの書き込みの試しが済んだら True にする。
 HTTP_OBSERVED = {
-    "two_staff_change": False,   # A・B：O-A1・O-A2・O-B1、T-A・T-B
-    "two_staff_add": False,      # C・D・E：O-C1・O-D1、T-C・T-D・T-E
-    "two_staff_move": False,     # D の編集 1 回（日だけ替える）：O-D1（観察済み）、T-D
+    "two_staff_change": True,    # A・B：O-A1・O-A2・O-B1、12/6 の T-A・T-B で確かめた
+    "two_staff_add": True,       # C・E（消して足す）：O-C1、12/6 の T-C・T-E（と T-C の戻しの 2 名の行の削除）で確かめた
+    "two_staff_add_first": False,  # D と、日・開始も替わる E（足してから消す）：12/6 は試していない
+    "two_staff_move": False,     # D の編集 1 回（日だけ替える）：O-D1。12/6 の T-D は登録が通っても何も変わらなかった
     "psychiatric_30min": False,  # H：O-H1・O-H2、T-H（と PSYCHIATRIC_30MIN_DIVISION）
     "three_staff": False,        # F：O-F1、T-F
     "care_insurance": False,     # G：O-G1、T-G
@@ -308,15 +311,19 @@ def route(c):
         if not kind:
             return None
         if two:
-            # E：2 名訪問の区分の変更は、足す側が 2 名訪問の追加
-            if not (_observed("two_staff_add") and _two_sides_ok(s2f, s2t)):
+            # E：2 名訪問の区分の変更は、足す側が 2 名訪問の追加。12/6 の T-E で確かめたのは同じ日・同じ開始の
+            # 「消して足す」だけ。日・開始も替わる（足してから消す）行は two_staff_add_first まで RPA
+            add_first = aa._needs_add_first(c.date_from, c.start_time_from, c.date_to, c.start_time_to)
+            if not (_observed("two_staff_add") and _two_sides_ok(s2f, s2t)
+                    and (not add_first or _observed("two_staff_add_first"))):
                 return None
             return kind, (kind, "apply_two_staff_add") + extra
         return kind, (kind,) + extra
     if two and c.action == "date_change":
         # D：2 名訪問の日の変更。日だけ替えるなら編集 1 回（O-D1・two_staff_move）を先に使い、ほかは足して消す
-        # （足す側が 2 名訪問の追加・two_staff_add）
-        ok = _observed("two_staff_add") or (_only_day_moves(c) and _observed("two_staff_move"))
+        # （足す側が 2 名訪問の追加・two_staff_add。足してから消す順は two_staff_add_first。12/6 は未試験）
+        ok = ((_observed("two_staff_add") and _observed("two_staff_add_first"))
+              or (_only_day_moves(c) and _observed("two_staff_move")))
         if not (old_ok and new_ok and service and _two_sides_ok(s2f, s2t) and ok):
             return None
         return "apply_date_change", ("apply_date_change", "apply_two_staff_add") + extra
