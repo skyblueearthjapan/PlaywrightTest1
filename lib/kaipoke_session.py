@@ -63,7 +63,7 @@ APPLY_ENGINE_OPS = ("apply_edit_staff", "apply_edit_time", "apply_delete", "appl
 # 段階 5：イベント（個別業務）の書き込み（/api/individual-tasks-apply と /api/apply のイベントの行）
 # events_delete：/api/apply のイベントの削除の行（12/5 に足した。今の RPA は送らない）
 # expand：月の展開（/api/expand・lib/kaipoke_expand.py）
-ENGINE_OPS = ("export", "events_read", "actual", "care_record", "events_write") + APPLY_ENGINE_OPS +     ("expand", "events_delete")
+ENGINE_OPS = ("export", "events_read", "actual", "care_record", "events_write") + APPLY_ENGINE_OPS + ("expand", "events_delete")
 ENGINE_VALUES = ("rpa", "http")
 DEFAULT_ENGINE = "rpa"
 

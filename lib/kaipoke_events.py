@@ -354,8 +354,8 @@ def add_event_op(t, read_week, *, date_str, start, end, title, dry_run, staff_id
 
 
 def delete_event_op(t, read_week, *, date_str, staff_id, task_id, start, end, title, dry_run):
-    """イベントを 1 件消す（立ち会いの試し専用・API からは呼ばない）。編集の窓は実地で未観察なので、要る欄が
-    1 つでも無い・合わなければ送らない"""
+    """イベントを 1 件消す。立ち会いの試しと、/api/apply のイベントの削除の行（delete_event_row_op・旗
+    events_delete が http のときだけ）から呼ぶ。編集の窓の要る欄が 1 つでも無い・合わなければ送らない"""
     ym, day = date_str[:7].replace("-", ""), int(date_str[8:10])
     html = _week(t, read_week, date_str)
     hits = [x for x in _tasks(html) if x["kaipoke_task_id"] == task_id and x["staff_kaipoke_id"] == staff_id
@@ -584,10 +584,15 @@ def apply_event_row(job, month: str, c, dry_run: bool, read_week=read_week_html)
 
 def delete_event_row_op(t, read_week, *, date_str, start, end, title, staff_name, dry_run):
     """/api/apply のイベントの削除の行（12/5・I）。職員を名前で引き、職員・日・開始・終了・名前で 1 件に絞って
-    delete_event_op で消す。当たらない・2 件以上は送らない（entry_not_found。今の予定の削除と同じ扱い）"""
+    delete_event_op で消す。2 件以上は送らない（entry_not_found）。当たらないとき、同じ職員・日・名前の行が
+    もう無ければ済み（already_applied。消した後の送り直し）、時刻だけ違う行があれば送らない（entry_not_found）"""
     html = _week(t, read_week, date_str)
     staff_id = _staff_by_name(html, staff_name)
-    hits = _same(_tasks(html), staff_id, date_str, start, end, title)
+    tasks = _tasks(html)
+    hits = _same(tasks, staff_id, date_str, start, end, title)
+    if not hits and not [x for x in tasks if x["staff_kaipoke_id"] == staff_id and x["date"] == date_str
+                         and (x["title"] or "").strip() == title]:
+        return kap._out("already", message="already_applied")
     if len(hits) != 1:
         raise kap._Fail("entry_not_found", f"event_not_unique:{len(hits)}" if hits else "event_not_found")
     return delete_event_op(t, read_week, date_str=date_str, staff_id=staff_id, task_id=hits[0]["kaipoke_task_id"],
@@ -602,6 +607,8 @@ def _apply_event_delete_row(job, month, c, dry_run, read_week):
     o = out["o"]
     if o == "done":
         return event_detail(c, "success"), sig
+    if o == "already":
+        return event_detail(c, "skipped", "", "already_applied"), sig
     if o == "unknown":
         return event_detail(c, "error", "delete_not_verified", f"{out['message']}（{ka.UNKNOWN_ADVICE}）"), sig
     if out["reason"] == "staff_not_found":

@@ -36,6 +36,9 @@ _Unsupported で利用者ごと RPA へ回す）。分からない本文の欄�
 イベントの行（段階 5・旗 events_write）：追加の行で日・時刻・職員・名前がそろうものは、http の利用者の後に
 lib/kaipoke_events.py で 1 行ずつ直接送る（職員は週の画面の名前から引く。同じイベントがあれば skipped）。
 旗 events_delete（12/5・I）：削除の行も同じく直接送る（今の RPA は送らない。旗が rpa なら今のまま送らない）。
+  この旗は、らく助がイベントの削除を意図して出すようにするまで rpa のままにする（今のらく助は削除の行を出さない。
+  出るのは差分の作り違いのとき）。守りとして、1 回のジョブで削除の行が 3 件を超えたら、どれも送らず warnings
+  （type: event_delete_guard）に書く（12/5 レビュー M2）。
 ほかのイベントの行は今の RPA の Phase 2。
 
 RPA のままにする行（旗が http でも）：医療保険でない行（介護保険・業務種別が空・イベント）、上の旗に当たらない
@@ -69,6 +72,10 @@ RPA のままにする行（旗が http でも）：医療保険でない行（�
     残りが飛ぶ」の手当て。直接の送信は 1 件ずつ独立で、画面の崩れがない）。
     接続の仕事の時間切れ（call_timeout）だけは、接続がまだ書いているかもしれないので、http の残りも
     RPA の分も送らない（stop_reason: write_unverified）。
+    ただし（12/5 レビュー M1）送った後の例外（通信が切れた・セッション切れ）は、次の通信の失敗と合わせて
+    「通信の失敗が続く」に数える（続く数を戻さない）。続く数を戻すのは、返りの確かめの違いだけ。
+    また 1 回のジョブで「書いたか分からない」行が 2 件になったら、http の残りも RPA の分も送らない
+    （stop_reason: write_unverified）。
   - 窓を開いてから直接の送信の対象外と分かった行（2 名訪問・固定の様式・保険・窓の行が 1 つでない・
     精神の 30 分の境）は、その利用者にまだ何も書いていなければ、その利用者の行を全部 RPA へ回す
     （details は RPA の返りに message「rerouted_to_rpa: …」を付ける）。もう書いていれば、その行は
@@ -108,6 +115,7 @@ MEDICAL = "医療保険"
 UNASSIGNED = ("未割当", "-")
 ACTION_ORDER = {"delete": 0, "date_change": 1, "edit": 2, "add": 3}  # 今の run_auto_apply と同じ
 STOP_AFTER_TRANSPORT_FAILURES = 2
+STOP_AFTER_UNKNOWN_ROWS = 2  # 1 回のジョブで「書いたか分からない」行がこの数になったら全部止める（12/5 レビュー M1）
 NOT_ATTEMPTED = "not_attempted_page_broken"
 UNKNOWN_ADVICE = ka.UNKNOWN_ADVICE
 
@@ -335,11 +343,27 @@ def plan_routes(corrections: list, engines: dict):
     return http_users, rpa
 
 
+# 旗 events_delete の守り（12/5 レビュー M2）。今のらく助はイベントの削除の行を出さない（出すのは差分の作り違い
+# などの事故のとき）。1 回のジョブで削除の行がこの数を超えたら、どれも直接送らない（RPA は削除を送らない）。
+# 旗 events_delete は、らく助がイベントの削除を意図して出すようにするまで rpa のままにする
+EVENT_DELETE_MAX_PER_RUN = 3
+
+
+def event_delete_overflow(rows: list, engines: dict) -> int:
+    """旗 events_delete が http で、直接送れる削除の行が EVENT_DELETE_MAX_PER_RUN を超えるなら、その数。ほかは 0"""
+    if engines.get("events_delete", DEFAULT_ENGINE) != "http":
+        return 0
+    from lib.kaipoke_events import is_http_event_delete
+    n = sum(1 for c in rows if is_http_event_delete(c))
+    return n if n > EVENT_DELETE_MAX_PER_RUN else 0
+
+
 def plan_event_routes(rows: list, engines: dict):
     """(http で送るイベントの行 [行…], RPA へ渡す行 [行…]（元の順））。追加は旗 events_write、削除は旗
-    events_delete（12/5・I）が http のときだけ"""
+    events_delete（12/5・I）が http のときだけ。削除の行が多すぎるとき（event_delete_overflow）は削除を
+    どれも RPA へ渡す（＝送らない）"""
     add_on = engines.get("events_write", DEFAULT_ENGINE) == "http"
-    del_on = engines.get("events_delete", DEFAULT_ENGINE) == "http"
+    del_on = engines.get("events_delete", DEFAULT_ENGINE) == "http" and not event_delete_overflow(rows, engines)
     if not (add_on or del_on):
         return [], list(rows)
     from lib.kaipoke_events import is_http_event, is_http_event_delete
@@ -511,12 +535,14 @@ def _validate(t, body):
 
 def _post_write(t, fn):
     """書き込みと、その後の確かめ。何が起きても例外を外へ出さない（流し直さない）。
-    返り：None（確かめた）か、理由の文字（書いたか分からない）"""
+    返り：None（確かめた）か、理由の文字（書いたか分からない）。送った後の例外（通信が切れた・セッション切れ
+    など）のときは t.unknown_by_exception を立てる（ジョブは通信の失敗にも数える。確かめの違いとは分ける）"""
     try:
         return fn()
     except Exception as e:  # noqa: BLE001
         if not t.write_sent:
             raise
+        t.unknown_by_exception = True
         return ka._summary(e) if isinstance(e, kp.PopupStop) else _reason(e)
 
 
@@ -948,6 +974,7 @@ def _step(job, fn):
         if reason == "call_timeout":
             return _out("unknown", message=reason), "timeout"
         if job.t.write_sent:
+            job.t.unknown_by_exception = True
             return _out("unknown", message=reason), "unknown"
         return _out("fail", None, f"exception:{reason}"), "transport"
     job.user_wrote = getattr(job, "user_wrote", False) or job.t.write_sent
@@ -1188,12 +1215,34 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
     # ほかの「書いたか分からない」（確かめの違い・送った後のセッション切れ）は、http の残りだけ止め、
     # 接続の仕事は終わっているので RPA の分（ほかの利用者）は送る（GAS_APPLY_COMPLETION_SPEC.md §9-4）
     hold_rpa = False
+    unknown_rows = 0
+    transport_failures = 0
+
+    def after_unknown(t):
+        """「書いたか分からない」行の後。返りは止める理由（None なら続ける）。送った後の例外（通信が切れた など）は
+        通信の失敗に数え（続く数を戻さない）、返りの確かめの違いだけを「接続は動いている」として数を戻す。
+        1 回のジョブで STOP_AFTER_UNKNOWN_ROWS 行になったら、http の残りも RPA の分も送らない（12/5 レビュー M1）"""
+        nonlocal unknown_rows, transport_failures, hold_rpa
+        unknown_rows += 1
+        if getattr(t, "unknown_by_exception", False):
+            transport_failures += 1
+        else:
+            transport_failures = 0
+        if unknown_rows >= STOP_AFTER_UNKNOWN_ROWS:
+            hold_rpa = True
+            log(f"apply(http): 書いたか分からない行が {unknown_rows} 件になったので、http の残りも RPA の分も送りません")
+            return "write_unverified"
+        if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:
+            hold_rpa = True
+            log(f"apply(http): 通信の失敗が {transport_failures} 回続いたので止めます")
+            return "page_broken"
+        return None
+
     rerouted = {}  # 利用者 → 理由（窓を開いてから対象外と分かり、何も書く前に RPA へ回した）
     with ka._job_scope(sess):
         job = ka._Job(sess, sleep, clock)
         job.t = ApplyTransport(sleep=sleep, clock=clock)
         job.engines = dict(engines or {})
-        transport_failures = 0
         if http_users:
             progress("setup", "接続のセッションで利用者の一覧を読んでいます")
             users = job.call(lambda conn: job.t.load_users())  # 読めなければジョブごと失敗（何も書いていない）
@@ -1222,6 +1271,7 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                 if stop or user_stop:
                     record({**_detail(user, c, "skipped", NOT_ATTEMPTED), "message": _stop_note(stop or user_stop)})
                     continue
+                job.t.unknown_by_exception = False
                 d, sig = apply_one(job, ym, uid, user, c, kind, dry_run)
                 if sig == "unsupported" and not job.user_wrote:
                     unrecord(first)
@@ -1238,8 +1288,9 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                     # 12/5：1 件の「書いたか分からない」で残りを全部飛ばさない。この利用者の残りだけ送らない
                     # （利用者の中の順を保つ）。接続の仕事は終わっているので、ほかの利用者は続ける
                     user_stop = "write_unverified"
-                    transport_failures = 0
-                    log("apply(http): 書いたか分からない行があるので、この利用者の残りは送りません（ほかの方は続けます）")
+                    stop = after_unknown(job.t)
+                    if not stop:
+                        log("apply(http): 書いたか分からない行があるので、この利用者の残りは送りません（ほかの方は続けます）")
                 elif sig == "transport":
                     transport_failures += 1
                     if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:
@@ -1260,6 +1311,7 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                 if stop:
                     record({**kev.event_detail(c, "skipped", NOT_ATTEMPTED), "message": _stop_note(stop)}, "phase2")
                     continue
+                ejob.t.unknown_by_exception = False
                 d, sig = kev.apply_event_row(ejob, month, c, dry_run, read_week or kev.read_week_html)
                 record(d, "phase2")
                 log(f"apply(http): {d['action']} → {d['status']} {d.get('reason') or ''}")
@@ -1269,8 +1321,9 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                     log("apply(http): 接続の仕事が時間切れになったので、http の残りも RPA の分も送りません")
                 elif sig == "unknown":
                     # 12/5：イベントは 1 件ずつ独立（足す前に同じイベントの有無を見る）。この行だけ error にして続ける
-                    transport_failures = 0
-                    log("apply(http): 書いたか分からないイベントがあります（要目視）。ほかの行は続けます")
+                    stop = after_unknown(ejob.t)
+                    if not stop:
+                        log("apply(http): 書いたか分からないイベントがあります（要目視）。ほかの行は続けます")
                 elif sig == "transport":
                     transport_failures += 1
                     if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:
@@ -1417,10 +1470,21 @@ def apply_with_engine(rpa_run, *, correction_sheet, month, headless, dry_run, li
     corrections = filter_corrections(load_correction_sheet(correction_sheet), limit, action_filter,
                                      business_type_filter, target_users)
     http_users, rpa_rows = plan_routes(corrections, engines)
+    over = event_delete_overflow(rpa_rows, engines)
     http_events, rpa_rows = plan_event_routes(rpa_rows, engines)
     if not http_users and not http_events:
-        return rpa_run(**rpa_args)
-    return run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, month=month, headless=headless,
+        return _with_event_delete_guard(rpa_run(**rpa_args), over, log)
+    return _with_event_delete_guard(run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, month=month, headless=headless,
                            dry_run=dry_run, correction_sheet=correction_sheet, progress_callback=progress_callback,
                            session=session, log=log, sleep=sleep, clock=clock, http_events=http_events,
-                           read_week=read_week, engines=engines)
+                           read_week=read_week, engines=engines), over, log)
+
+
+def _with_event_delete_guard(result, over, log):
+    """削除の行が多すぎて送らなかったことを warnings に書く（RPA は削除を送らないので、黙って消えないように）"""
+    if over and isinstance(result, dict):
+        msg = (f"イベントの削除の行が {over} 件あり、1 回の上限（{EVENT_DELETE_MAX_PER_RUN} 件）を超えたので、"
+               "削除はどれも送っていません。差分が正しいかを確かめ、要る削除はカイポケで行ってください")
+        result.setdefault("warnings", []).append({"type": "event_delete_guard", "message": msg})
+        log(f"apply(http): {msg}")
+    return result

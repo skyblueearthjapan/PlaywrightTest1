@@ -550,6 +550,51 @@ def test_transport_failures_twice_stop(tmp_path):
     assert res["stop_reason"] == "page_broken"
 
 
+def _two_users(r):
+    """2 人目の利用者（内部 ID 1002・山田太郎）の一覧も返す。返りは (r, 2 人目の一覧に変える関数)"""
+    def other(h):
+        return h.replace(f"'{UID}'", "'1002'").replace(f'class="userId" value="{UID}"', 'class="userId" value="1002"')
+    r[SEARCH] = lambda data: other(BEFORE) if "1002" in (data or "") else BEFORE
+    return r, other
+
+
+def test_exception_after_send_counts_as_transport_failure_and_stops(tmp_path):
+    """12/5 レビュー M1：送った後の例外（通信が切れた）で書いたか分からない行は、通信の失敗にも数える。
+    次の利用者で通信の失敗が続けば止め、RPA の分も送らない（間に挟まった「分からない」で数を戻さない）"""
+    r, _ = _two_users(edit_routes())
+    edits = [ej()]
+    r[EDIT] = lambda data: edits.pop(0) if edits else FakeResp("", status=500)
+
+    def boom(data):
+        raise RuntimeError("connection reset after send")
+    r[REGIS] = boom
+    kpk = FakeKaipoke(r)
+    cs = [staff_edit(), staff_edit(user_name="山田太郎"), staff_edit(user_name="佐藤花子", business_type="介護保険")]
+    res, rpa, _ = run(tmp_path, kpk, cs)
+    d = res["details"]
+    assert [(x["status"], x["reason"]) for x in d] == [
+        ("error", "register_failed"), ("failed", "register_failed"), ("skipped", "not_attempted_page_broken")]
+    assert d[2]["engine"] == "rpa" and not rpa.calls
+    assert res["stop_reason"] == "page_broken" and len(sent(kpk, REGIS)) == 1
+
+
+def test_two_unknown_rows_in_one_run_stop_everything(tmp_path):
+    """12/5 レビュー M1：確かめの違いの「書いたか分からない」が 1 回のジョブで 2 件になったら、
+    http の残りも RPA の分も送らない（stop_reason: write_unverified）。1 件だけなら続ける
+    （test_write_then_verify_failure_is_error_and_skips_only_the_same_user）"""
+    r, other = _two_users(edit_routes())
+    r[EDIT] = lambda data: ej()
+    r[REGIS] = [BEFORE, other(BEFORE)]  # どちらの利用者も、登録の返りに新しい姿の行が無い
+    kpk = FakeKaipoke(r)
+    cs = [staff_edit(), staff_edit(user_name="山田太郎"), staff_edit(user_name="佐藤花子", business_type="介護保険")]
+    res, rpa, _ = run(tmp_path, kpk, cs)
+    d = res["details"]
+    assert [(x["status"], x["reason"]) for x in d] == [
+        ("error", "register_failed"), ("error", "register_failed"), ("skipped", "not_attempted_page_broken")]
+    assert not rpa.calls and res["stopped"] and res["stop_reason"] == "write_unverified"
+    assert len(sent(kpk, REGIS)) == 2
+
+
 def test_stop_request_leaves_rest_out_and_skips_rpa(tmp_path, monkeypatch):
     flags = iter([False, False, True])
     monkeypatch.setattr(kap, "is_stop_requested", lambda: next(flags, True))

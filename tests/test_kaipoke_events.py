@@ -571,7 +571,6 @@ def test_apply_event_delete_dry_run_stops_before_delete(tmp_path):
 
 
 @pytest.mark.parametrize("week, reason, why", [
-    (week_html(), "entry_not_found", "event_not_found"),
     (week_html([NEW, ("301", "2026-12-08", "9002", "13:00", "13:30", "勉強会")]), "entry_not_found",
      "event_not_unique:2"),
     (week_html([("301", "2026-12-08", "9001", "13:00", "13:45", "勉強会")]), "entry_not_found", "event_not_found"),
@@ -581,6 +580,34 @@ def test_apply_event_delete_not_found_or_ambiguous_is_not_sent(tmp_path, week, r
     res, _ = apply(tmp_path, kpk, [ev_del()], Weeks(week), engines={"events_delete": "http"})
     d = res["details"][0]
     assert (d["status"], d["reason"], d["message"]) == ("failed", reason, why) and kpk.calls == []
+
+
+def test_apply_event_delete_already_gone_is_already_applied(tmp_path):
+    """送り直し：同じ職員・日・名前の行がもう無い＝消してある。済み（skipped・already_applied）で何も送らない"""
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res, _ = apply(tmp_path, kpk, [ev_del()], Weeks(week_html()), engines={"events_delete": "http"})
+    d = res["details"][0]
+    assert (d["action"], d["status"], d["reason"], d["message"]) == ("event_delete", "skipped", "", "already_applied")
+    assert kpk.calls == [] and res["skipped"] == 1
+
+
+def test_apply_event_delete_more_than_three_rows_are_not_sent(tmp_path):
+    """守り（12/5 レビュー M2）：削除の行が 1 回に 3 件を超えたら、どれも直接送らない（RPA も削除を送らない）。
+    warnings に理由を書く。3 件までは今までどおり送る"""
+    rows = [ev_del(date_from=str(d)) for d in (8, 9, 10, 11)]
+    assert kap.event_delete_overflow(rows, {"events_delete": "http"}) == 4
+    assert kap.event_delete_overflow(rows[:3], {"events_delete": "http"}) == 0
+    assert kap.event_delete_overflow(rows, {"events_delete": "rpa"}) == 0
+    add = ev_corr()
+    http, rpa_rows = kap.plan_event_routes(rows + [add], {"events_write": "http", "events_delete": "http"})
+    assert http == [add] and rpa_rows == rows  # 追加は今までどおり送り、削除はどれも RPA へ（送らない）
+    kpk = FakeKaipoke({})
+    rpa = Recorder()
+    res, _ = apply(tmp_path, kpk, rows + [sched()], Weeks(week_html([NEW])), engines={"events_delete": "http"},
+                   rpa=rpa)
+    assert kpk.calls == [] and len(rpa.calls) == 1
+    (w,) = [x for x in res["warnings"] if x["type"] == "event_delete_guard"]
+    assert "4 件" in w["message"] and "送っていません" in w["message"]
 
 
 def test_apply_event_delete_staff_not_on_board_is_skipped(tmp_path):
