@@ -925,6 +925,19 @@ def _verify_add(t, html, ym, uid, day, start, end, staff, want_job, estimates, b
     return f"after_add_mismatch:{','.join(problems)}" if problems else None
 
 
+def _check_relation_helpers(rel, multi):
+    """ajaxCheckHasRelationHelpers の返りを確かめる。1 人の行は result 0、2・3 人の行は result 1 で、文があれば
+    _MULTI_STAFF_WARNING を含むものだけを通す。観察していない返りは推し量らずに RPA へ回す（理由で見分けられる
+    ように single / multi と、受けた result か msg_mismatch を付ける）"""
+    got_rel = kp.js_val(rel.get("result")) if isinstance(rel, dict) else None
+    rel_msg = str(rel.get("message") or "") if isinstance(rel, dict) else ""
+    kind = "multi" if multi else "single"
+    if got_rel != ("1" if multi else "0"):
+        raise _Unsupported(f"has_relation_helpers_unexpected:{kind}:{got_rel}")
+    if multi and rel_msg and _MULTI_STAFF_WARNING not in rel_msg:
+        raise _Unsupported(f"has_relation_helpers_unexpected:{kind}:msg_mismatch")
+
+
 def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff2_name="", *, three=False,
               care=False):
     """予定を 1 件消す（http_probe.step_delete の写し）。two（段階 6）は 2 名訪問の行（窓の 2 人目を確かめる）。
@@ -949,11 +962,7 @@ def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff
     multi = raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999"
     rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(day))],
                       what="ajaxCheckHasRelationHelpers")
-    got_rel = kp.js_val(rel.get("result")) if isinstance(rel, dict) else None
-    rel_msg = str(rel.get("message") or "") if isinstance(rel, dict) else ""
-    if got_rel != ("1" if multi else "0") or (multi and rel_msg and _MULTI_STAFF_WARNING not in rel_msg):
-        # 観察していない返り（1 人の行の 1・2 人の行の 0・ほかの文の確認など）は推し量らずに RPA へ回す
-        raise _Unsupported(f"has_relation_helpers_unexpected:{got_rel}")
+    _check_relation_helpers(rel, multi)
     body = t.edit_base_body(row, R, M)
     chk = t.ajax_json(LISTP + "checkDeleteMonthlyShiftsFromPopup/", body, what="checkDeleteMonthlyShiftsFromPopup")
     if not isinstance(chk, dict) or chk.get("result") is not False:
@@ -1009,9 +1018,8 @@ def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
     idd = row["id_detail"]
     rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(d0))],
                       what="ajaxCheckHasRelationHelpers")
-    if not isinstance(rel, dict) or kp.js_val(rel.get("result")) != "1":
-        # 2 名訪問の行で観察したのは result 1（O-D1a）だけ。ほかの返りは何も書かずに RPA へ回す
-        raise _Unsupported("has_relation_helpers_unexpected")
+    # 2 名訪問の行で観察したのは result 1（O-D1a）だけ。ほかの返りは何も書かずに RPA へ回す
+    _check_relation_helpers(rel, True)
     base = t.edit_base_body(row, R, M)
     new_day = kp.ymd_slash(ym, d1)
     body = t.edit_base_body(row, R, M, list_day=new_day)

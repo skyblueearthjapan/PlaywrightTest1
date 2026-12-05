@@ -1114,21 +1114,26 @@ def test_two_staff_delete_accepts_relation_check_1(tmp_path, rel):
     assert res["details"][0]["status"] == "success" and len(sent(kpk, DELL)) == 1 and not rpa.calls
 
 
-@pytest.mark.parametrize("rel", [{"result": 0, "message": ""}, {"result": 2, "message": "x"}, {"message": "x"},
-                                 {"result": 1, "message": "ほかの確認の文"}])
-def test_two_staff_delete_relation_check_other_is_rerouted_before_write(tmp_path, rel):
+@pytest.mark.parametrize("rel, why", [
+    ({"result": 0, "message": ""}, "multi:0"), ({"result": 2, "message": "x"}, "multi:2"),
+    ({"message": "x"}, "multi:"), ({"result": 1, "message": "ほかの確認の文"}, "multi:msg_mismatch"),
+])
+def test_two_staff_delete_relation_check_other_is_rerouted_before_write(tmp_path, rel, why):
     kpk = FakeKaipoke(two_del_routes(**{REL: rel}))
     res, rpa, _ = run(tmp_path, kpk, [two_corr(action="delete")])
     assert CHK not in paths(kpk) and DELL not in paths(kpk) and len(rpa.calls) == 1
-    assert res["details"][0]["message"].startswith("rerouted_to_rpa: has_relation_helpers_unexpected")
+    assert res["details"][0]["message"] == f"rerouted_to_rpa: has_relation_helpers_unexpected:{why}"
 
 
-@pytest.mark.parametrize("rel", [{"result": 1, "message": ""}, REL_MULTI, {"result": 2}, {"message": ""}])
-def test_single_staff_delete_relation_check_other_than_0_is_rerouted_before_write(tmp_path, rel):
+@pytest.mark.parametrize("rel, why", [
+    ({"result": 1, "message": ""}, "single:1"), (REL_MULTI, "single:1"), ({"result": 2}, "single:2"),
+    ({"message": ""}, "single:"),
+])
+def test_single_staff_delete_relation_check_other_than_0_is_rerouted_before_write(tmp_path, rel, why):
     kpk = FakeKaipoke(dict(del_routes(), **{REL: rel}))
     res, rpa, _ = run(tmp_path, kpk, [corr(action="delete")])
     assert CHK not in paths(kpk) and DELL not in paths(kpk) and len(rpa.calls) == 1
-    assert res["details"][0]["message"].startswith("rerouted_to_rpa: has_relation_helpers_unexpected")
+    assert res["details"][0]["message"] == f"rerouted_to_rpa: has_relation_helpers_unexpected:{why}"
 
 
 def test_two_staff_delete_other_row_lost_is_not_verified(tmp_path):
@@ -1142,6 +1147,20 @@ def test_two_staff_delete_other_row_lost_is_not_verified(tmp_path):
     assert res["details"][0]["status"] == "success"
     kpk = FakeKaipoke(two_del_routes(**{ENTRY: before, SEARCH: [before], DELL: after_swapped}))
     res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")])
+    d = res["details"][0]
+    assert (d["status"], d["reason"]) == ("error", "delete_not_verified") and "other_rows_lost:5009" in d["message"]
+
+
+def test_single_staff_delete_other_row_lost_is_not_verified(tmp_path):
+    """1 人の行を消すときも、同じ日の別の明細が入れ替わって消えたら確かめられない（人が見る）"""
+    before = page_html([plan_row("5001", 5, "09:00 ～ 09:35"), plan_row("5009", 5, "13:00 ～ 13:35")])
+    after_ok = page_html([plan_row("5009", 5, "13:00 ～ 13:35")], token="d" * 40)
+    after_swapped = page_html([plan_row("5010", 5, "13:00 ～ 13:35")], token="d" * 40)  # 数は合うが 5009 が無い
+    kpk = FakeKaipoke(dict(del_routes(after=after_ok), **{ENTRY: before, SEARCH: [before]}))
+    res, _, _ = run(tmp_path, kpk, [corr(action="delete")])
+    assert res["details"][0]["status"] == "success"
+    kpk = FakeKaipoke(dict(del_routes(after=after_swapped), **{ENTRY: before, SEARCH: [before]}))
+    res, _, _ = run(tmp_path, kpk, [corr(action="delete")])
     d = res["details"][0]
     assert (d["status"], d["reason"]) == ("error", "delete_not_verified") and "other_rows_lost:5009" in d["message"]
 

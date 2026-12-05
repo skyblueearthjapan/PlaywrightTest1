@@ -407,7 +407,7 @@ MOVED = page_html([plan_row("5003", 6, "09:00 ～ 09:35", staff=("201", "202"))]
 def move1_routes(first=None, after=MOVED, after_json=None):
     r = edit_routes(before=TWO_BEFORE, first=first or ej2(), after=after,
                     after_json=after_json or ej2(day="6"))
-    r[REL] = {"result": 1, "message": "x"}  # 2 名訪問の行は「ほかの職員の予定も消えます」の確認（画面は OK で進む）
+    r[REL] = REL_MULTI  # 2 名訪問の行は「ほかの職員の予定も消えます」の確認（画面は OK で進む）
     return r
 
 
@@ -461,9 +461,13 @@ def test_move_two_person_row_new_day_already_has_row_is_not_sent(tmp_path, monke
     assert (d["status"], d["reason"]) == ("failed", "new_date_row_exists") and REGIS not in paths(kpk)
 
 
-@pytest.mark.parametrize("rel", [{"result": 0, "message": ""}, {"result": 2, "message": "x"}, {"message": "x"}])
-def test_move_two_person_row_relation_check_other_than_1_is_rerouted_before_write(tmp_path, monkeypatch, rel):
-    """2 名訪問の行で観察した ajaxCheckHasRelationHelpers の返りは result 1 だけ。ほかは何も書かずに RPA"""
+@pytest.mark.parametrize("rel, why", [
+    ({"result": 0, "message": ""}, "multi:0"), ({"result": 2, "message": "x"}, "multi:2"),
+    ({"message": "x"}, "multi:"), ({"result": 1, "message": "x"}, "multi:msg_mismatch"),
+])
+def test_move_two_person_row_relation_check_other_than_1_is_rerouted_before_write(tmp_path, monkeypatch, rel, why):
+    """2 名訪問の行で観察した ajaxCheckHasRelationHelpers の返りは result 1（文は消すときと同じ確認）だけ。
+    ほかは何も書かずに RPA"""
     observe(monkeypatch, "two_staff_move")
     from tests.test_http_probe import FakeKaipoke
     r = move1_routes()
@@ -471,7 +475,7 @@ def test_move_two_person_row_relation_check_other_than_1_is_rerouted_before_writ
     kpk = FakeKaipoke(r)
     res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
     assert REGIS not in paths(kpk) and VALIDATE not in paths(kpk) and len(rpa.calls) == 1
-    assert res["details"][0]["message"].startswith("rerouted_to_rpa: has_relation_helpers_unexpected")
+    assert res["details"][0]["message"] == f"rerouted_to_rpa: has_relation_helpers_unexpected:{why}"
 
 
 @pytest.mark.parametrize("change, want", [

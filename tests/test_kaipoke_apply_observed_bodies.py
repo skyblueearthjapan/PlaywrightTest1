@@ -215,8 +215,11 @@ def test_move_two_person_row_one_edit_body_matches_recorded_48_fields(tmp_path, 
     es = entries("O-D1a_date_change_no_helper_register_blocked.json")
     (j,) = responses(es, "doEditPopup")
     (rel,) = responses(es, "ajaxCheckHasRelationHelpers")
+    # 記録の確認の文は伏せてある（<ja:58>）。同じ O-D1 の ui_state_b1_d1.json に残る 58 字の文に戻す
+    shown = json.loads((OBS / "ui_state_b1_d1.json").read_text(encoding="utf-8"))["O-D1"]["ajaxCheckHasRelationHelpers"]
+    assert rel == {"result": 1, "message": f"<ja:{len(shown['message'])}>"} and shown["result"] == 1
     r = edit_routes(first=adapt(j), before=TWO_ROW)
-    r[REL] = rel
+    r[REL] = dict(rel, message=shown["message"])
     kpk = FakeKaipoke(r)
     c = corr(action="date_change", date_to="9", staff2_to="高岡真由美", **TWO_KW)
     res, rpa, _ = run(tmp_path, kpk, [c], dry_run=True)
