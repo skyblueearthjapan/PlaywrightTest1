@@ -1,0 +1,4816 @@
+{
+ "observation": "O-H1",
+ "date": "2026-12-05",
+ "target": "add popup user 11801866 / 2026-12-31 09:30-10:00 / staff1 4592005; regis aborted",
+ "scrubbed": "tokens/ViewState masked; Japanese free text replaced by <ja:N> except service/job labels; staff/user by internal ID only",
+ "entries": [
+  {
+   "t": "2026-12-05T13:54:53.760Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftAssignPopup/doInitPopup/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      ""
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      ""
+     ],
+     [
+      "inPopupTuePlanFlag",
+      ""
+     ],
+     [
+      "inPopupWedPlanFlag",
+      ""
+     ],
+     [
+      "inPopupThuPlanFlag",
+      ""
+     ],
+     [
+      "inPopupFriPlanFlag",
+      ""
+     ],
+     [
+      "inPopupSatPlanFlag",
+      ""
+     ],
+     [
+      "inPopupSunPlanFlag",
+      ""
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "01"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      ""
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:54:56.129Z",
+   "decision": "response",
+   "path": "/bizhnc/monthlyShiftAssignPopup/doInitPopup/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "01",
+      "serviceKindId": -999,
+      "serviceKindList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "4",
+        "text": "<ja:5>",
+        "selected": false
+       },
+       {
+        "value": "18",
+        "text": "<ja:9>",
+        "selected": false
+       }
+      ],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "isHideTrEstimationTime": false,
+      "estimateTimeTotal": 0,
+      "hours": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "0",
+        "text": "00",
+        "selected": false
+       },
+       {
+        "value": "1",
+        "text": "01",
+        "selected": false
+       },
+       {
+        "value": "2",
+        "text": "02",
+        "selected": false
+       },
+       {
+        "value": "3",
+        "text": "03",
+        "selected": false
+       },
+       {
+        "value": "4",
+        "text": "04",
+        "selected": false
+       },
+       {
+        "value": "5",
+        "text": "05",
+        "selected": false
+       },
+       {
+        "value": "6",
+        "text": "06",
+        "selected": false
+       },
+       {
+        "value": "7",
+        "text": "07",
+        "selected": false
+       },
+       {
+        "value": "8",
+        "text": "08",
+        "selected": false
+       },
+       {
+        "value": "9",
+        "text": "09",
+        "selected": false
+       },
+       {
+        "value": "10",
+        "text": "10",
+        "selected": false
+       },
+       {
+        "value": "11",
+        "text": "11",
+        "selected": false
+       },
+       {
+        "value": "12",
+        "text": "12",
+        "selected": false
+       },
+       {
+        "value": "13",
+        "text": "13",
+        "selected": false
+       },
+       {
+        "value": "14",
+        "text": "14",
+        "selected": false
+       },
+       {
+        "value": "15",
+        "text": "15",
+        "selected": false
+       },
+       {
+        "value": "16",
+        "text": "16",
+        "selected": false
+       },
+       {
+        "value": "17",
+        "text": "17",
+        "selected": false
+       },
+       {
+        "value": "18",
+        "text": "18",
+        "selected": false
+       },
+       {
+        "value": "19",
+        "text": "19",
+        "selected": false
+       },
+       {
+        "value": "20",
+        "text": "20",
+        "selected": false
+       },
+       {
+        "value": "21",
+        "text": "21",
+        "selected": false
+       },
+       {
+        "value": "22",
+        "text": "22",
+        "selected": false
+       },
+       {
+        "value": "23",
+        "text": "23",
+        "selected": false
+       }
+      ],
+      "minute1": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "0",
+        "text": "0",
+        "selected": false
+       },
+       {
+        "value": "1",
+        "text": "1",
+        "selected": false
+       },
+       {
+        "value": "2",
+        "text": "2",
+        "selected": false
+       },
+       {
+        "value": "3",
+        "text": "3",
+        "selected": false
+       },
+       {
+        "value": "4",
+        "text": "4",
+        "selected": false
+       },
+       {
+        "value": "5",
+        "text": "5",
+        "selected": false
+       }
+      ],
+      "minute2": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "0",
+        "text": "0",
+        "selected": false
+       },
+       {
+        "value": "1",
+        "text": "1",
+        "selected": false
+       },
+       {
+        "value": "2",
+        "text": "2",
+        "selected": false
+       },
+       {
+        "value": "3",
+        "text": "3",
+        "selected": false
+       },
+       {
+        "value": "4",
+        "text": "4",
+        "selected": false
+       },
+       {
+        "value": "5",
+        "text": "5",
+        "selected": false
+       },
+       {
+        "value": "6",
+        "text": "6",
+        "selected": false
+       },
+       {
+        "value": "7",
+        "text": "7",
+        "selected": false
+       },
+       {
+        "value": "8",
+        "text": "8",
+        "selected": false
+       },
+       {
+        "value": "9",
+        "text": "9",
+        "selected": false
+       }
+      ],
+      "planAchievementsDivision": "01",
+      "popupMode": "",
+      "monthlyOrWeekly": "",
+      "oneCompanyPlant": "195224",
+      "fixedFormMedical": 0,
+      "userName": "<ja:5>",
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": [
+       {
+        "value": "01",
+        "text": "<ja:12>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:12>",
+        "selected": false
+       }
+      ]
+     },
+     "monthly": {
+      "listDay": [],
+      "lsActDateDto": [],
+      "jobDivisionList": [],
+      "enableJobDivisionDropdown": false
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:54:59.642Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/populateInsurance/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "01"
+     ],
+     [
+      "inPopupServiceKindId",
+      "-999"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      "0"
+     ],
+     [
+      "inPopupStartHour",
+      "-999"
+     ],
+     [
+      "inPopupStartMinute1",
+      "-999"
+     ],
+     [
+      "inPopupStartMinute2",
+      "-999"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute2",
+      "-999"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:54:59.791Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftAssignPopup/doClearHelper/",
+   "body": null
+  },
+  {
+   "t": "2026-12-05T13:54:59.799Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/populateInsurance/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindId": -999,
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "05",
+          "text": "<ja:12>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "06",
+          "text": "<ja:12>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 3,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 4,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "05",
+          "estimationSubjectName": "<ja:12>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 5,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 6,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "06",
+          "estimationSubjectName": "<ja:12>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 7,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 32,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 33,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 7
+         },
+         {
+          "estimationSubjectInternalId": 27,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": []
+       },
+       {
+        "alternateDivision": "04",
+        "alternateName": "<ja:7>",
+        "columnName": "04",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": []
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimateTimeTotal": 0,
+      "selectedStartHour": -999,
+      "selectedStartMinute1": 0,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:54:59.970Z",
+   "decision": "response",
+   "path": "/bizhnc/monthlyShiftAssignPopup/doClearHelper/",
+   "response": {
+    "json": {
+     "monthly": {
+      "listDay": [],
+      "lsActDateDto": [],
+      "jobDivisionList": [],
+      "enableJobDivisionDropdown": false
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:01.572Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/changeEstimation/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "-999"
+     ],
+     [
+      "inPopupEstimate3",
+      "-999"
+     ],
+     [
+      "inPopupEstimate4",
+      "-999"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "-999"
+     ],
+     [
+      "inPopupStartMinute1",
+      "0"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:01.694Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/changeEstimation/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "02",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": []
+       },
+       {
+        "alternateDivision": "04",
+        "alternateName": "<ja:7>",
+        "columnName": "04",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": []
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimationTime": "",
+      "estimateTimeTotal": 0,
+      "selectedStartHour": -999,
+      "selectedStartMinute1": 0,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:03.573Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/changeEstimation/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "-999"
+     ],
+     [
+      "inPopupEstimate4",
+      "-999"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "-999"
+     ],
+     [
+      "inPopupStartMinute1",
+      "0"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:03.698Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/changeEstimation/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "02",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "01",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:5>"
+         },
+         {
+          "value": "03",
+          "text": "准看護師"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 15,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 16,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:5>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 17,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "准看護師",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "04",
+        "alternateName": "<ja:7>",
+        "columnName": "04",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "-999",
+        "estimationSubjectList": []
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimationTime": "",
+      "estimateTimeTotal": 0,
+      "selectedStartHour": -999,
+      "selectedStartMinute1": 0,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:05.568Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/changeEstimation/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupEstimate4",
+      "-999"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "-999"
+     ],
+     [
+      "inPopupStartMinute1",
+      "0"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:05.716Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/changeEstimation/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "02",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "01",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:5>"
+         },
+         {
+          "value": "03",
+          "text": "准看護師"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "03",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 15,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 16,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:5>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 17,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "准看護師",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimationTime": "",
+      "estimateTimeTotal": 0,
+      "selectedStartHour": -999,
+      "selectedStartMinute1": 0,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:07.569Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "9"
+     ],
+     [
+      "inPopupStartMinute1",
+      "0"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:07.682Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "02",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "01",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:5>"
+         },
+         {
+          "value": "03",
+          "text": "准看護師"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "03",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 15,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 16,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:5>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 17,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "准看護師",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimationTime": "",
+      "estimateTimeTotal": 0,
+      "selectedStartHour": 9,
+      "selectedStartMinute1": 0,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:09.564Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "9"
+     ],
+     [
+      "inPopupStartMinute1",
+      "3"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:09.700Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "02",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "01",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:5>"
+         },
+         {
+          "value": "03",
+          "text": "准看護師"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "03",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 15,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 16,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:5>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 17,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "准看護師",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimationTime": "",
+      "estimateTimeTotal": 0,
+      "selectedStartHour": 9,
+      "selectedStartMinute1": 3,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:11.575Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "9"
+     ],
+     [
+      "inPopupStartMinute1",
+      "3"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "-999"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      ""
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:11.700Z",
+   "decision": "response",
+   "path": "/bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+   "response": {
+    "json": {
+     "result": {
+      "insuranceDivision": "88",
+      "serviceKindList": [],
+      "serviceCd": "",
+      "servicePlant": 195224,
+      "servicePlantList": [
+       {
+        "value": "195224",
+        "text": "<ja:26>",
+        "selected": false
+       },
+       {
+        "value": "205703",
+        "text": "<ja:35>",
+        "selected": false
+       }
+      ],
+      "insuranceOtherCategoryName": "-999",
+      "insuranceOtherCategoryList": [
+       {
+        "value": "-999",
+        "text": "-",
+        "selected": false
+       },
+       {
+        "value": "<ja:11>",
+        "text": "<ja:11>",
+        "selected": false
+       },
+       {
+        "value": "<ja:3>",
+        "text": "<ja:3>",
+        "selected": false
+       },
+       {
+        "value": "<ja:15>",
+        "text": "<ja:15>",
+        "selected": false
+       }
+      ],
+      "estimationDtoList": [
+       {
+        "alternateDivision": "01",
+        "alternateName": "<ja:6>",
+        "columnName": "01",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:7>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "02",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 1,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 2,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 29,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "01",
+          "estimationSubjectDivision": "77",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       },
+       {
+        "alternateDivision": "02",
+        "alternateName": "<ja:3>",
+        "columnName": "02",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "03",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "04",
+          "text": "<ja:9>"
+         },
+         {
+          "value": "07",
+          "text": "<ja:6>"
+         },
+         {
+          "value": "08",
+          "text": "<ja:7>"
+         },
+         {
+          "value": "99",
+          "text": "<ja:16>"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "01",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 8,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 10,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         },
+         {
+          "estimationSubjectInternalId": 11,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "04",
+          "estimationSubjectName": "<ja:9>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 4
+         },
+         {
+          "estimationSubjectInternalId": 34,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "07",
+          "estimationSubjectName": "<ja:6>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 5
+         },
+         {
+          "estimationSubjectInternalId": 35,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "08",
+          "estimationSubjectName": "<ja:7>",
+          "serviceCdSummaryStartYm": "202606",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 6
+         },
+         {
+          "estimationSubjectInternalId": 28,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "02",
+          "estimationSubjectDivision": "99",
+          "estimationSubjectName": "<ja:16>",
+          "serviceCdSummaryStartYm": "201604",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 99
+         }
+        ]
+       },
+       {
+        "alternateDivision": "03",
+        "alternateName": "<ja:4>",
+        "columnName": "03",
+        "indispensableDivision": "02",
+        "formTypeDivision": "01",
+        "pnCareVerdictFlag": false,
+        "lsEstimationDivision": [
+         {
+          "value": "-999",
+          "text": "-"
+         },
+         {
+          "value": "01",
+          "text": "<ja:4>"
+         },
+         {
+          "value": "02",
+          "text": "<ja:5>"
+         },
+         {
+          "value": "03",
+          "text": "准看護師"
+         }
+        ],
+        "isRequired": true,
+        "estimationSelected": "03",
+        "estimationSubjectList": [
+         {
+          "estimationSubjectInternalId": 15,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "01",
+          "estimationSubjectName": "<ja:4>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 1
+         },
+         {
+          "estimationSubjectInternalId": 16,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "02",
+          "estimationSubjectName": "<ja:5>",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 2
+         },
+         {
+          "estimationSubjectInternalId": 17,
+          "serviceKindInternalId": 4,
+          "estimationAlternateDivision": "03",
+          "estimationSubjectDivision": "03",
+          "estimationSubjectName": "准看護師",
+          "serviceCdSummaryStartYm": "201404",
+          "serviceCdSummaryEndYm": "999912",
+          "displayOrder": 3
+         }
+        ]
+       }
+      ],
+      "lsItemService": [],
+      "serviceCdList": [],
+      "insuranceOtherContentList": [],
+      "unit": "",
+      "discountedUnit": "",
+      "discount": "01",
+      "discountStatus": [
+       {
+        "value": "01",
+        "text": "<ja:2>",
+        "selected": false
+       },
+       {
+        "value": "02",
+        "text": "<ja:2>",
+        "selected": false
+       }
+      ],
+      "discountRate": "",
+      "isHideTrEstimationTime": false,
+      "estimationTime": "",
+      "estimateTimeTotal": 0,
+      "selectedStartHour": 9,
+      "selectedStartMinute1": 3,
+      "selectedStartMinute2": 0,
+      "selectedEndHour": -999,
+      "selectedEndMinute1": 0,
+      "selectedEndMinute2": 0,
+      "hours": [],
+      "minute1": [],
+      "minute2": [],
+      "amount": "",
+      "fixedFormMedical": 0,
+      "monPlanFlag": false,
+      "tuePlanFlag": false,
+      "wedPlanFlag": false,
+      "thuPlanFlag": false,
+      "friPlanFlag": false,
+      "satPlanFlag": false,
+      "sunPlanFlag": false,
+      "lsMedicalEstimationTimeDivision": []
+     }
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:19.618Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftAssignPopup/doDisplayHelper/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "9"
+     ],
+     [
+      "inPopupStartMinute1",
+      "3"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "10"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupEstimationTimeDivision",
+      "01"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      "2026/12/31"
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:20.232Z",
+   "decision": "response",
+   "path": "/bizhnc/monthlyShiftAssignPopup/doDisplayHelper/",
+   "response": {
+    "json": {
+     "monthly": {
+      "listDay": [],
+      "lsActDateDto": [
+       {
+        "enforcementDay": 31,
+        "enforcementDayFull": "<ja:5>",
+        "chargeStaff2AccompanyFlag": false,
+        "chargeStaff3AccompanyFlag": false,
+        "listDuplicateColor": [
+         false,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         true,
+         false
+        ],
+        "listCareHelper": [
+         {
+          "defaultJobDivision": "-999",
+          "value": "-999",
+          "text": "-",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "-999",
+          "value": "4601519",
+          "text": "<ja:9>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "03",
+          "value": "4465191",
+          "text": "<ja:5>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "03",
+          "value": "4501921",
+          "text": "<ja:8>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "07",
+          "value": "4592005",
+          "text": "<ja:9>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "-999",
+          "value": "4646963",
+          "text": "<ja:8>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "-999",
+          "value": "4601518",
+          "text": "<ja:7>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "-999",
+          "value": "4706128",
+          "text": "<ja:8>",
+          "selected": false
+         },
+         {
+          "defaultJobDivision": "03",
+          "value": "4553818",
+          "text": "<ja:11>",
+          "selected": false
+         }
+        ]
+       }
+      ],
+      "jobDivisionList": [
+       {
+        "jobDivision": "<ja:7>",
+        "code": "-999"
+       },
+       {
+        "jobDivision": "<ja:3>",
+        "code": "01"
+       },
+       {
+        "jobDivision": "<ja:3>",
+        "code": "02"
+       },
+       {
+        "jobDivision": "看護師",
+        "code": "03"
+       },
+       {
+        "jobDivision": "<ja:5>",
+        "code": "04"
+       },
+       {
+        "jobDivision": "<ja:5>",
+        "code": "05"
+       },
+       {
+        "jobDivision": "<ja:5>",
+        "code": "06"
+       },
+       {
+        "jobDivision": "准看護師",
+        "code": "07"
+       },
+       {
+        "jobDivision": "<ja:5>",
+        "code": "08"
+       },
+       {
+        "jobDivision": "<ja:5>",
+        "code": "09"
+       },
+       {
+        "jobDivision": "<ja:7>",
+        "code": "10"
+       }
+      ],
+      "enableJobDivisionDropdown": true
+     },
+     "error": "0"
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:39.264Z",
+   "decision": "allow",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftAssignPopup/validateMonthlyService/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "9"
+     ],
+     [
+      "inPopupStartMinute1",
+      "3"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "10"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupEstimationTimeDivision",
+      "01"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      "2026/12/31"
+     ],
+     [
+      "chargeStaff1Id1",
+      "4592005"
+     ],
+     [
+      "chargeStaff1JobDivision1",
+      "07"
+     ],
+     [
+      "chargeStaff2Id1",
+      "-999"
+     ],
+     [
+      "chargeStaff2JobDivision1",
+      "-999"
+     ],
+     [
+      "chargeStaff3Id1",
+      "-999"
+     ],
+     [
+      "chargeStaff3JobDivision1",
+      "-999"
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:48.533Z",
+   "decision": "response",
+   "path": "/bizhnc/monthlyShiftAssignPopup/validateMonthlyService/",
+   "response": {
+    "json": {
+     "msg": [],
+     "focus": []
+    }
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:48.537Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/",
+   "body": {
+    "form": [
+     [
+      "tokenValue",
+      "***"
+     ],
+     [
+      "inPopupPopupMode",
+      "add"
+     ],
+     [
+      "inPopupPopupDivision",
+      ""
+     ],
+     [
+      "inPopupServiceOfferYm",
+      "202612"
+     ],
+     [
+      "inPopupMonthlyOrWeekly",
+      "1"
+     ],
+     [
+      "inPopupIsFirst",
+      "1"
+     ],
+     [
+      "inPopupOneCompany",
+      "195224"
+     ],
+     [
+      "inPopupUserInternalId",
+      "11801866"
+     ],
+     [
+      "inPopupMonPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupTuePlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWedPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupThuPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupFriPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSatPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupSunPlanFlag",
+      "false"
+     ],
+     [
+      "inPopupWeekUnitAssignmentDivision",
+      ""
+     ],
+     [
+      "inPopupInsuranceDivision",
+      "88"
+     ],
+     [
+      "insuranceDivOff",
+      "88"
+     ],
+     [
+      "inPopupServiceCd",
+      ""
+     ],
+     [
+      "inPopupServicePlant",
+      "195224"
+     ],
+     [
+      "inPopupInsuranceOtherCategoryName",
+      "-999"
+     ],
+     [
+      "inPopupEstimate1",
+      "02"
+     ],
+     [
+      "inPopupEstimate2",
+      "01"
+     ],
+     [
+      "inPopupEstimate3",
+      "03"
+     ],
+     [
+      "inPopupAmplifierCount",
+      ""
+     ],
+     [
+      "inPopupUnit",
+      ""
+     ],
+     [
+      "inPopupDiscount",
+      "01"
+     ],
+     [
+      "inPopupDiscountRate",
+      ""
+     ],
+     [
+      "inPopupEstimationTime",
+      ""
+     ],
+     [
+      "inPopupStartHour",
+      "9"
+     ],
+     [
+      "inPopupStartMinute1",
+      "3"
+     ],
+     [
+      "inPopupStartMinute2",
+      "0"
+     ],
+     [
+      "inPopupEndHour",
+      "10"
+     ],
+     [
+      "inPopupEndMinute1",
+      "0"
+     ],
+     [
+      "inPopupEndMinute2",
+      "0"
+     ],
+     [
+      "inPopupEstimationTimeDivision",
+      "01"
+     ],
+     [
+      "inPopupAmount",
+      ""
+     ],
+     [
+      "planAchievementDivision",
+      "01"
+     ],
+     [
+      "inPopupPlanAchievementsDivision",
+      "01"
+     ],
+     [
+      "listDayStr",
+      "2026/12/31"
+     ],
+     [
+      "chargeStaff1Id1",
+      "4592005"
+     ],
+     [
+      "chargeStaff1JobDivision1",
+      "07"
+     ],
+     [
+      "chargeStaff2Id1",
+      "-999"
+     ],
+     [
+      "chargeStaff2JobDivision1",
+      "-999"
+     ],
+     [
+      "chargeStaff3Id1",
+      "-999"
+     ],
+     [
+      "chargeStaff3JobDivision1",
+      "-999"
+     ],
+     [
+      "nameScreen",
+      ""
+     ],
+     [
+      "idMonthlyDetails",
+      "0"
+     ],
+     [
+      "daySelected",
+      ""
+     ],
+     [
+      "userId",
+      "11801866"
+     ],
+     [
+      "isBoxSearch",
+      "0"
+     ]
+    ]
+   }
+  },
+  {
+   "t": "2026-12-05T13:55:55.142Z",
+   "decision": "response",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/",
+   "response": {
+    "other_len": 183814
+   },
+   "note": "blocked navigation -> browser error page (not a server reply)"
+  }
+ ]
+}

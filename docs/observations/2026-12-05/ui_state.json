@@ -1,0 +1,66 @@
+{
+ "date": "2026-12-05",
+ "how": "PO's logged-in Chrome on IMMB01, own background tab via CDP (tools/observe_cdp.js). Fetch interception on the tab before any navigation; allow-list = GET + read-only POSTs; every regisMonthlyShiftsFromPopup was failed (BlockedByClient). See blocked_requests.json.",
+ "target_window": "2026-12-21 .. 2027-01-31 (plan CSV: 215 rows in 12/21-12/31 + 3 rows in Jan; medical 216/216; staff2 0; staff3 0; care insurance 0)",
+ "O-A1": {
+  "row": "user 11801866 / detail 808503171 / 2026-12-28 09:30-10:05 / staff1 4592005 job 07 / psychiatric 02-01-03",
+  "doEditPopup.monthly.lsActDateDto[0]_keys": ["enforcementDay", "enforcementDayFull", "chargeStaff1Id", "chargeStaff1JobDivision", "chargeStaff2AccompanyFlag", "chargeStaff3AccompanyFlag", "listDuplicateColor", "listCareHelper"],
+  "chargeStaff2Id_key_present": false,
+  "chargeStaff2JobDivision_key_present": false,
+  "chargeStaff2AccompanyFlag": false,
+  "popup_dom": {
+   "chargeStaff2Id1": "select, value -999, has -999 option, 9 options (same list as staff1)",
+   "chargeStaff2JobDivision1": "select, value -999, has -999",
+   "chargeStaff2AccompanyFlag1": "checkbox value=true, unchecked, no onclick",
+   "chargeStaff3Id1/JobDivision1/AccompanyFlag1": "present, -999/-999/unchecked"
+  }
+ },
+ "O-A2": {
+  "staff2_onchange": "onSelectStaffAssign('chargeStaff2Id1', [{defaultJobDivision, value, text}...], true) -> sets background colour and chargeStaff2JobDivision1 := selected staff's defaultJobDivision. It does NOT touch chargeStaff2AccompanyFlag1.",
+  "accompany_before_select": false,
+  "accompany_after_select": false,
+  "jobdivision_after_select": "03 for staff 4465191 (default 03); stays -999 for a staff whose defaultJobDivision is -999",
+  "register_body_fields": 48,
+  "register_body_staff": {"chargeStaff1Id1": "4592005", "chargeStaff1JobDivision1": "07", "chargeStaff2Id1": "4465191", "chargeStaff2JobDivision1": "03", "chargeStaff3Id1": "-999", "chargeStaff3JobDivision1": "-999"},
+  "accompany_field_in_body": "absent (unchecked checkbox is not serialized)",
+  "validateMonthlyService": {"msg": [], "focus": []},
+  "regisMonthlyShiftsFromPopup": "aborted"
+ },
+ "O-C1": {
+  "row": "add popup user 11801866 / 2026-12-30 09:30-10:05 / medical 88 / 02-01-03",
+  "doDisplayHelper.monthly.lsActDateDto[0]": {"chargeStaff2AccompanyFlag": false, "chargeStaff2Id_key_present": false, "error": "0"},
+  "accompany_checkbox_default": false,
+  "register_body_fields": 50,
+  "register_body_staff": {"chargeStaff1Id1": "4592005", "chargeStaff1JobDivision1": "07", "chargeStaff2Id1": "4465191", "chargeStaff2JobDivision1": "03", "chargeStaff3Id1": "-999", "chargeStaff3JobDivision1": "-999"},
+  "accompany_field_in_body": "absent",
+  "validateMonthlyService": {"msg": [], "focus": []},
+  "regisMonthlyShiftsFromPopup": "aborted",
+  "lesson": "changing several time selects without waiting for each populateEstimationEndTime overlaps setStatusElementInForm(true/false); inPopup* fields stay disabled and doDisplayHelper returns VAL_0001 x3 (plant, content, time). Wait for jQuery.active==0 between steps."
+ },
+ "O-H1": {
+  "row": "add popup user 11801866 / 2026-12-31 09:30-10:00 (30 min) / staff1 4592005 / 02-01-03",
+  "inPopupEstimationTimeDivision": {"visible_after_30min": true, "value": "01", "options": ["01:30分未満として算定する", "02:30分以上として算定する"]},
+  "selectedEstimationTimeDivision_in_any_response": "absent (doInitPopup/populateInsurance/changeEstimation/populateEstimationEndTime/doDisplayHelper)",
+  "doInitPopup.result.lsMedicalEstimationTimeDivision": "[{value 01, selected false}, {value 02, selected false}] ; isHideTrEstimationTime false",
+  "register_body_fields": 51,
+  "register_body_division": "inPopupEstimationTimeDivision=01",
+  "validateMonthlyService": {"msg": [], "focus": []},
+  "regisMonthlyShiftsFromPopup": "aborted"
+ },
+ "O-H2": {
+  "row": "same as O-A1, end 10:05 -> 10:00",
+  "before": {"inPopupEstimationTimeDivision": "", "visible": false},
+  "after_end_change": {"inPopupEstimationTimeDivision": "01", "visible": true, "register_button": "disabled until doDisplayHelper"},
+  "doDisplayHelper": {"error": "0"},
+  "register_body_fields": 49,
+  "register_body_division": "inPopupEstimationTimeDivision=01",
+  "validateMonthlyService": {"msg": [], "focus": []},
+  "regisMonthlyShiftsFromPopup": "aborted"
+ },
+ "not_done": {
+  "O-B1": "no two-staff row in 2026-12-21..2027-01-31 (all 27 two-staff rows of December are 12/3-12/9)",
+  "O-D1": "same as O-B1",
+  "O-F1": "no 3-person row",
+  "O-G1/O-G2": "no care-insurance user/row in the window (216/216 medical)"
+ }
+}

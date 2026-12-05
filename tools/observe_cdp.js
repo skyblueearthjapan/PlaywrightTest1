@@ -23,6 +23,10 @@ const READ_POST = [
   /^\/bizhnc\/commonShiftAssignPopup\/(populateInsurance|changeEstimation|populateEstimationEndTime)\/?$/,
   /^\/bizhnc\/monthlyShiftsList\/ajaxCheckHasRelationHelpers\/?$/,
   /^\/bizhnc\/visitingScheduleExport\/exportCsv\/?$/,
+  // Screen moves of the normal login path (choose the home-nursing office, then SSO into /bizhnc).
+  // The RPA passes these on every login (lib/common.py goto_yoriyori). They write no schedule data.
+  /^\/kaipokebiz\/common\/COM020101\.do$/,
+  /^\/bizhnc\/hncRedirect\/doForwardHncSSO\/?$/,
 ];
 // Never allowed even for GET (bulk / write-like segments).
 const WRITE_SEG = /(regis|dell|delete|save|update|insert|deploy|domatch|reflect|copyprev|register|remove|commit|apply)/i;

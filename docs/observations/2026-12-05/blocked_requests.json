@@ -1,0 +1,127 @@
+{
+ "date": "2026-12-05",
+ "blocked_kaipoke_requests": [
+  {
+   "t": "2026-12-05T13:37:25.567Z",
+   "decision": "block:not_in_allow_list",
+   "method": "POST",
+   "path": "/observe-selftest-nonexistent"
+  },
+  {
+   "t": "2026-12-05T13:41:41.231Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R1_3.gif"
+  },
+  {
+   "t": "2026-12-05T13:41:41.234Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R8.png"
+  },
+  {
+   "t": "2026-12-05T13:41:41.334Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_shopping.png"
+  },
+  {
+   "t": "2026-12-05T13:41:41.353Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R2_3.png"
+  },
+  {
+   "t": "2026-12-05T13:41:41.369Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R3_3.png"
+  },
+  {
+   "t": "2026-12-05T13:41:41.386Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R7_3.png"
+  },
+  {
+   "t": "2026-12-05T13:43:25.228Z",
+   "decision": "block:not_in_allow_list",
+   "method": "POST",
+   "path": "/observe-selftest-nonexistent"
+  },
+  {
+   "t": "2026-12-05T13:43:34.992Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R1_1.gif"
+  },
+  {
+   "t": "2026-12-05T13:43:35.000Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R8.png"
+  },
+  {
+   "t": "2026-12-05T13:43:35.113Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_shopping.png"
+  },
+  {
+   "t": "2026-12-05T13:43:35.115Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R2_3.png"
+  },
+  {
+   "t": "2026-12-05T13:43:35.210Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R3_2.png"
+  },
+  {
+   "t": "2026-12-05T13:43:35.218Z",
+   "decision": "block:write_segment",
+   "method": "GET",
+   "path": "/banner/rezept/update/recept_banner_R7_2.png"
+  },
+  {
+   "t": "2026-12-05T13:49:06.356Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  },
+  {
+   "t": "2026-12-05T13:50:05.826Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  },
+  {
+   "t": "2026-12-05T13:54:29.803Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  },
+  {
+   "t": "2026-12-05T13:55:48.537Z",
+   "decision": "block:write_segment",
+   "method": "POST",
+   "path": "/bizhnc/monthlyShiftsList/regisMonthlyShiftsFromPopup/"
+  }
+ ],
+ "blocked_third_party_analytics_posts": 88,
+ "allowed_kaipoke_posts": [
+  "POST /bizhnc/commonShiftAssignPopup/changeEstimation/",
+  "POST /bizhnc/commonShiftAssignPopup/populateEstimationEndTime/",
+  "POST /bizhnc/commonShiftAssignPopup/populateInsurance/",
+  "POST /bizhnc/monthlyShiftAssignPopup/doClearHelper/",
+  "POST /bizhnc/monthlyShiftAssignPopup/doDisplayHelper/",
+  "POST /bizhnc/monthlyShiftAssignPopup/doEditPopup/",
+  "POST /bizhnc/monthlyShiftAssignPopup/doInitPopup/",
+  "POST /bizhnc/monthlyShiftAssignPopup/validateMonthlyService/",
+  "POST /bizhnc/monthlyShiftsList/searchMonthlyShiftsList/",
+  "POST /bizhnc/visitingScheduleExport/exportCsv/",
+  "POST /kaipokebiz/common/COM020101.do"
+ ]
+}
