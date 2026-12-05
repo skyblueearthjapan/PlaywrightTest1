@@ -200,6 +200,18 @@ def test_add_staff2_refuses_when_popup_shape_is_unexpected(tmp_path, monkeypatch
         assert res["details"][0]["status"] == "failed" and not rpa.calls
 
 
+def test_add_staff2_refuses_when_single_row_accompany_is_already_true(tmp_path, monkeypatch):
+    """1 人の行の窓で印が既に付いている形は観察していない（O-A1 は false だけ）。何も書かずに RPA へ回す"""
+    observe(monkeypatch, "two_staff_change")
+    from tests.test_http_probe import FakeKaipoke
+    j = ej()
+    j["monthly"]["lsActDateDto"][0]["chargeStaff2AccompanyFlag"] = True
+    kpk = FakeKaipoke(edit_routes(first=j, after=AFTER_TWO))
+    res, rpa, _ = run(tmp_path, kpk, [ADD2])
+    assert REGIS not in paths(kpk) and VALIDATE not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: accompany_true_add_unverified")
+
+
 def test_add_staff2_already_present_is_skipped(tmp_path, monkeypatch):
     observe(monkeypatch, "two_staff_change")
     from tests.test_http_probe import FakeKaipoke
@@ -223,24 +235,47 @@ def test_add_staff2_other_person_already_in_row_is_not_sent(tmp_path, monkeypatc
 # -----------------------------------------------------------------------------
 
 def test_remove_staff2_sends_unset_and_keeps_accompany_like_rpa(tmp_path, monkeypatch):
-    """今のロボットと同じ：職員 2 を「-」、職種を空にし、同行の印は触らない（窓の値 true のまま）"""
+    """今のロボットと同じ：職員 2 を「-」、職種を空にし、同行の印は触らない（窓の値 false のまま＝送らない）"""
     observe(monkeypatch, "two_staff_change", accompany="keep")
     from tests.test_http_probe import FakeKaipoke
     after = page_html([plan_row("5002", 5, "09:00 ～ 09:35")], token="b" * 40)
-    kpk = FakeKaipoke(two_routes(after_staff=("201",), after_json=ej()))
+    kpk = FakeKaipoke(two_routes(first=ej2(accompany=False), after_staff=("201",), after_json=ej()))
     kpk.routes[REGIS] = after
     res, _, _ = run(tmp_path, kpk, [REMOVE2])
     d = res["details"][0]
     assert (d["status"], d["engine"]) == ("success", "http")
     (body,) = sent(kpk, REGIS)
-    assert (body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"], body["chargeStaff2AccompanyFlag1"]) == (
-        "-999", "-999", "true")
+    assert (body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"]) == ("-999", "-999")
+    assert "chargeStaff2AccompanyFlag1" not in body
+
+
+def test_remove_staff2_accompany_after_write_changed_is_unknown(tmp_path, monkeypatch):
+    """外した後の印も見る（前は false。後に true なら送った結果が違う）"""
+    observe(monkeypatch, "two_staff_change", accompany="keep")
+    from tests.test_http_probe import FakeKaipoke
+    after_json = ej()
+    after_json["monthly"]["lsActDateDto"][0]["chargeStaff2AccompanyFlag"] = True
+    kpk = FakeKaipoke(two_routes(first=ej2(accompany=False), after_staff=("201",), after_json=after_json))
+    kpk.routes[REGIS] = page_html([plan_row("5002", 5, "09:00 ～ 09:35")], token="b" * 40)
+    res, _, _ = run(tmp_path, kpk, [REMOVE2])
+    d = res["details"][0]
+    assert d["status"] == "error" and "staff_fields_changed_after_write:chargeStaff2AccompanyFlag" in d["message"]
+
+
+def test_remove_staff2_with_accompany_true_is_rerouted_before_write(tmp_path, monkeypatch):
+    """印の付いた 2 人目を外した後の印は T-B で確かめるまで分からない。何も書かずに RPA へ回す"""
+    observe(monkeypatch, "two_staff_change", accompany="keep")
+    from tests.test_http_probe import FakeKaipoke
+    kpk = FakeKaipoke(two_routes(first=ej2(accompany=True)))
+    res, rpa, _ = run(tmp_path, kpk, [REMOVE2])
+    assert REGIS not in paths(kpk) and VALIDATE not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: accompany_true_remove_unverified")
 
 
 def test_remove_staff2_not_removed_after_write_is_unknown(tmp_path, monkeypatch):
     observe(monkeypatch, "two_staff_change")
     from tests.test_http_probe import FakeKaipoke
-    kpk = FakeKaipoke(two_routes(after_json=ej2()))
+    kpk = FakeKaipoke(two_routes(first=ej2(accompany=False), after_json=ej2(accompany=False)))
     res, _, _ = run(tmp_path, kpk, [REMOVE2])
     d = res["details"][0]
     assert d["status"] == "error" and "staff2_after_write" in d["message"]
@@ -249,7 +284,7 @@ def test_remove_staff2_not_removed_after_write_is_unknown(tmp_path, monkeypatch)
 def test_remove_staff2_unobserved_accompany_reroutes(tmp_path, monkeypatch):
     observe(monkeypatch, "two_staff_change", accompany=None)
     from tests.test_http_probe import FakeKaipoke
-    kpk = FakeKaipoke(two_routes())
+    kpk = FakeKaipoke(two_routes(first=ej2(accompany=False)))
     res, rpa, _ = run(tmp_path, kpk, [REMOVE2])
     assert REGIS not in paths(kpk) and len(rpa.calls) == 1
     assert "accompany_default_unobserved:edit_remove" in res["details"][0]["message"]
@@ -422,7 +457,50 @@ def test_move_two_person_row_new_day_already_has_row_is_not_sent(tmp_path, monke
     kpk = FakeKaipoke(r)
     res, _, _ = run(tmp_path, kpk, [MOVE_TWO])
     d = res["details"][0]
-    assert (d["status"], d["reason"]) == ("failed", "old_row_remains_duplicate") and REGIS not in paths(kpk)
+    assert (d["status"], d["reason"]) == ("failed", "new_date_row_exists") and REGIS not in paths(kpk)
+
+
+@pytest.mark.parametrize("rel", [{"result": 0, "message": ""}, {"result": 2, "message": "x"}, {"message": "x"}])
+def test_move_two_person_row_relation_check_other_than_1_is_rerouted_before_write(tmp_path, monkeypatch, rel):
+    """2 名訪問の行で観察した ajaxCheckHasRelationHelpers の返りは result 1 だけ。ほかは何も書かずに RPA"""
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    r = move1_routes()
+    r[REL] = rel
+    kpk = FakeKaipoke(r)
+    res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
+    assert REGIS not in paths(kpk) and VALIDATE not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: has_relation_helpers_unexpected")
+
+
+@pytest.mark.parametrize("change, want", [
+    ({"insuranceDivision": "01"}, "after_move_mismatch:insurance"),
+    ({"estimationDtoList": "02"}, "after_move_mismatch:estimates"),
+])
+def test_move_two_person_row_after_write_insurance_or_estimates_differ_is_unknown(tmp_path, monkeypatch, change,
+                                                                                    want):
+    """送った後の窓の保険（医療 88）と区分（estimationSelected）も元と同じかを確かめる"""
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    after_json = ej2(day="6")
+    if "insuranceDivision" in change:
+        after_json["result"]["insuranceDivision"] = change["insuranceDivision"]
+    else:
+        after_json["result"]["estimationDtoList"][0]["estimationSelected"] = change["estimationDtoList"]
+    kpk = FakeKaipoke(move1_routes(after_json=after_json))
+    res, _, _ = run(tmp_path, kpk, [MOVE_TWO])
+    d = res["details"][0]
+    assert d["status"] == "error" and want in d["message"]
+
+
+def test_move_two_person_row_with_service_type_change_is_not_one_edit(monkeypatch):
+    """サービス内容が替わる日の変更は編集 1 回（窓の区分のまま）で送らない"""
+    observe(monkeypatch, "two_staff_move")
+    same = MOVE_TWO.__class__(**{**MOVE_TWO.__dict__, "service_type_from": MOVE_TWO.service_type})
+    other = MOVE_TWO.__class__(**{**MOVE_TWO.__dict__, "service_type_from": "精神基本療養費Ⅰ・准看"})
+    assert kap._only_day_moves(MOVE_TWO) and kap._only_day_moves(same)
+    assert not kap._only_day_moves(other)
+    assert kap.route(other) is None
 
 
 def test_move_three_person_row_by_one_edit_is_rerouted(tmp_path, monkeypatch):

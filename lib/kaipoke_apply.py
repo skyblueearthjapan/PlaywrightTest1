@@ -248,12 +248,15 @@ def _classify_two(c, old_ok, new_ok) -> str | None:
 
 
 def _only_day_moves(c) -> bool:
-    """日の変更で、日のほか（時刻・担当 1・担当 2・区分）が同じか。2 名訪問の行の編集 1 回（D・O-D1）の対象"""
+    """日の変更で、日のほか（時刻・担当 1・担当 2・区分・サービス内容）が同じか。2 名訪問の行の編集 1 回
+    （D・O-D1）の対象。編集 1 回は窓の区分のまま送るので、サービス内容が替わる行は対象にしない"""
     s2f, s2t = (c.staff2_from or "").strip(), (c.staff2_to or "").strip()
     return (c.action == "date_change" and not c.grade_change and bool(s2f)
             and c.date_from.strip() != c.date_to.strip()
             and (_hhmm(c.start_time_from), _hhmm(c.end_time_from)) == (_hhmm(c.start_time_to), _hhmm(c.end_time_to))
-            and aa._staff_text_matches(c.staff1_from, c.staff1_to) and aa._staff_text_matches(s2f, s2t))
+            and aa._staff_text_matches(c.staff1_from, c.staff1_to) and aa._staff_text_matches(s2f, s2t)
+            and (not (c.service_type_from or "").strip()
+                 or (c.service_type_from or "").strip() == (c.service_type or "").strip()))
 
 
 def _classify_grade(c, old_ok, new_ok, service) -> str | None:
@@ -510,6 +513,9 @@ def _open_checked(t, entry, start, end, two=False, staff2_names=(), *, staff2_mo
         if staff2_mode == "add" and (not isinstance(d0, dict) or "chargeStaff2AccompanyFlag" not in d0
                                      or d0.get("chargeStaff2Id") == ""):
             raise _Unsupported("staff2_field_absent")
+        # 窓の印が既に付いている 1 人の行に 2 人目を足す形は観察していない（O-A1 は false だけ）
+        if staff2_mode == "add" and kp.parse_accompany(d0["chargeStaff2AccompanyFlag"]):
+            raise _Unsupported("accompany_true_add_unverified")
         return R, M, cur, lday, raw
     if len(ids) > 1 and ids[1] and ids[1] != raw["chargeStaff2Id"]:
         raise _Fail(None, "dialog_mismatch")
@@ -600,6 +606,9 @@ def edit_op(t, ym, uid, c, dry_run, two=False, *, staff2_mode="keep", three=Fals
     names2 = {"keep": (c.staff2_from, c.staff2_to), "add": (c.staff2_to,), "remove": (c.staff2_from,)}[staff2_mode]
     R, M, cur, lday, raw_before = _open_checked(t, target, s0, e0, two=two, staff2_names=names2,
                                                 staff2_mode=staff2_mode, three=three)
+    if staff2_mode == "remove" and raw_before["chargeStaff2AccompanyFlag"] == "true":
+        # 印の付いた 2 人目を外した後の印（サーバーが消すか残すか）は T-B で確かめるまで RPA へ回す
+        raise _Unsupported("accompany_true_remove_unverified")
     want = {"start": s1, "end": e1, "staff1_id": cur["staff1_id"], "staff2_id": raw_before["chargeStaff2Id"]}
     overrides = {}  # {(行, k): (職員ID, 職種)}
     for k, name_from, name_to in ((1, c.staff1_from, c.staff1_to), (2, c.staff2_from, c.staff2_to)):
@@ -718,10 +727,7 @@ def _verify_edit(t, html, ym, uid, day, before_day, cur, want, raw_before, overr
         return "after_values_mismatch"
     changed = {f"chargeStaff{k}{f}" for (_, k) in overrides for f in ("Id", "JobDivision")}
     changed |= {f"chargeStaff{k}AccompanyFlag" for (_, k) in accompany}
-    # B（2 人目を外す）で印を指定しないときは、外した後の印は見ない（職員 2 がいない行の印。サーバーが消しても
-    # 残しても同じ。T-B で CSV を見る）
-    changed |= {f"chargeStaff{k}AccompanyFlag" for (_, k), (sid, _) in overrides.items()
-                if k in (2, 3) and sid == "-999" and (1, k) not in accompany}
+    # B（2 人目を外す）は印が false の行だけを送る（edit_op）。外した後の印も false のままかを確かめる
     after = kp.raw_staff_snapshot(Ma)
     diff = kp.snapshot_diff({k: v for k, v in raw_before.items() if k not in changed},
                             {k: v for k, v in after.items() if k not in changed})
@@ -978,15 +984,17 @@ def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
         return _out("fail", "entry_not_found", why or "")
     if moved is not None or why1 == "ambiguous_entry":
         # 新しい日にもう同じ行がある。動かすと 2 行になるので、どちらを残すかは人が見る
-        return _out("fail", "old_row_remains_duplicate", "new_row_already_present")
+        return _out("fail", "new_date_row_exists", "new_row_already_present")
     before_old, before_new = _day_count(entries, d0), _day_count(entries, d1)
     row = target["row"]
     R, M, cur, _lday, raw_before = _open_checked(t, target, s0, e0, two=True, staff2_names=(s2,))
+    est_before = [kp.js_val((d or {}).get("estimationSelected")) for d in R.get("estimationDtoList") or []]
     idd = row["id_detail"]
     rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(d0))],
                       what="ajaxCheckHasRelationHelpers")
-    if not isinstance(rel, dict) or kp.js_val(rel.get("result")) not in ("0", "1"):
-        raise _Fail(None, "has_relation_helpers_unexpected")
+    if not isinstance(rel, dict) or kp.js_val(rel.get("result")) != "1":
+        # 2 名訪問の行で観察したのは result 1（O-D1a）だけ。ほかの返りは何も書かずに RPA へ回す
+        raise _Unsupported("has_relation_helpers_unexpected")
     base = t.edit_base_body(row, R, M)
     new_day = kp.ymd_slash(ym, d1)
     body = t.edit_base_body(row, R, M, list_day=new_day)
@@ -1024,6 +1032,13 @@ def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
         now = kp.current_from_popup(j["result"], Ma)
         if (now["start"], now["end"], now["staff1_id"]) != (s0, e0, cur["staff1_id"]):
             return "after_values_mismatch"
+        problems = []
+        if now["insurance"] != "88":
+            problems.append("insurance")
+        if [kp.js_val((d or {}).get("estimationSelected")) for d in j["result"].get("estimationDtoList") or []]                 != est_before:
+            problems.append("estimates")
+        if problems:
+            return f"after_move_mismatch:{','.join(problems)}"
         diff2 = kp.snapshot_diff(raw_before, kp.raw_staff_snapshot(Ma))
         if diff2:
             return f"staff_fields_changed_after_write:{','.join(diff2)}"

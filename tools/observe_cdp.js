@@ -40,7 +40,7 @@ const LABEL_WORDS = ["准看護師", "看護師", "保健師", "助産師", "理
   "以内", "超", "未", "定期", "巡回", "随時", "対応", "型", "連携", "初回", "退院", "支援", "指導", "共同", "複数回",
   "乳幼児", "専門", "管理療養費", "情報", "提供療養費", "ターミナルケア", "療養費", "介護予防", "予防"];
 LABEL_WORDS.sort((a, b) => b.length - a.length);
-const SENSITIVE_KEY = /(token|tel|phone|mail|birth|zip|postal|address|addr|password|passwd|cookie|kana)/i;
+const SENSITIVE_KEY = /(token|tel|phone|mail|birth|zip|postal|address|addr|password|passwd|cookie|kana|viewstate|session|sso|csrf|auth|key)/i;
 function scrubStr(s) {
   if (typeof s !== "string") return s;
   if (!/[^\x00-\x7f]/.test(s)) return s;
@@ -234,7 +234,7 @@ async function runCommand(name, c) {
     } else if (c.type === "eval") {
       const r = await evalJs(c.expr, true, c.timeoutMs || 60000);
       if (c.waitMs) await sleep(c.waitMs);
-      out.result = c.raw_ok ? r : scrub(r);
+      out.result = scrub(r);
     } else if (c.type === "wait") {
       await sleep(c.ms || 1000);
     } else if (c.type === "shutdown") {

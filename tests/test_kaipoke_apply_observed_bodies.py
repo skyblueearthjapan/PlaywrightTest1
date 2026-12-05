@@ -198,6 +198,11 @@ def test_edit_remove_staff2_body_matches_recorded(tmp_path, monkeypatch, name, t
     c = corr(date_to="8", staff2_to="", **TWO_KW)
     res, rpa, _ = run(tmp_path, kpk, [c], dry_run=True)
     d = res["details"][0]
+    if ticked:
+        # 印の付いた 2 人目を外した後の印は T-B で確かめるまで分からない。validate の前に RPA へ回す
+        assert VALIDATE not in [x[1] for x in kpk.calls] and len(rpa.calls) == 1
+        assert d["message"].startswith("rerouted_to_rpa: accompany_true_remove_unverified"), d
+        return
     assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls, d
     got = validated_pairs(kpk)
     assert len(got) == n and dict(got)["chargeStaff2Id1"] == "-999"
