@@ -557,6 +557,8 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
                     code = 3
             if a.compare_to:
                 other = state_dir / f"{a.compare_to}.json"
+                if not other.exists():  # 戻し済みのケースの試しの前（最初の CSV と比べるとき）
+                    other = state_dir / f"{a.compare_to}.reverted.json"
                 if other.exists():
                     base = json.loads(other.read_text(encoding="utf-8"))["pre"]
                     out.emit("compare", to=a.compare_to, same_sha256=base["sha256"] == post["sha256"],

@@ -197,3 +197,23 @@ def test_snapshot_hides_names_and_diff_finds_only_target_row():
     text = json.dumps([pre, post, d], ensure_ascii=False)
     assert not any(n in text for n in NAMES)
     assert ac.diff_snaps(pre, ac.snapshot(csv_bytes(), "青柳あい", {}, "salt"))["same_sha256"] is True
+
+
+def b_routes():
+    r = two_routes(first=ej2(accompany=False), after_staff=("201",), after_json=ej())
+    r[EDIT] = [ej2(accompany=False), ej2(accompany=False), ej2(accompany=False), ej()]
+    r[SEARCH] = TWO_BEFORE
+    r[REGIS] = page_html([plan_row("5003", 5, "09:00 ～ 09:35")], token="c" * 40)
+    return r
+
+
+def test_compare_to_reverted_case_uses_its_pre_test_csv(tmp_path):
+    """T-B を前向きに流すとき、戻し済みの T-A の試しの前（最初の CSV）とも比べられる"""
+    run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
+    state = tmp_path / "w" / "state"
+    (state / "T-A.json").replace(state / "T-A.reverted.json")
+    kpk = FakeKaipoke(b_routes())
+    code, steps, _ = run_main(tmp_path, kpk, ARGS + ["--case", "T-B", "--write", "--compare-to", "T-A"],
+                              [csv_bytes(staff2="高岡 真由美"), csv_bytes()])
+    assert code == 0 and paths(kpk).count(REGIS) == 1 and (state / "T-B.json").exists()
+    assert step(steps, "compare")[0]["same_sha256"] is True
