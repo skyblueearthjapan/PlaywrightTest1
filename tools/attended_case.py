@@ -52,7 +52,8 @@
     RPA の代わりの作り物が skipped を返すだけ）
   - 同じケースの前向きの書き込みは 1 回だけ（state/<ケース>.json があれば止める。戻すと .reverted に替わる）
   - T-D・T-E の --write は state/T-C.json があるときだけ。T-C.json の行（月・利用者・日・時刻・職員・区分）と
-    引数が合わなければ止める（対象が T-C で足した試しの行であること。T-D で日を替えた後は替えた先の日）
+    引数が合わなければ止める（対象が T-C で足した試しの行であること。T-D で日を替えた後は替えた先の日、
+    T-E で区分を替えた後は替えた先の区分。T-E の戻しの --to-service は T-E.json の替えた先の区分）
   - 戻しの書き込みも 1 回だけ（送る前に state/<ケース>.revert_sent.json を書く。もう一度は --retry-revert）
   - 箱の中でログインすると、PO の Chrome のカイポケのセッションが切れることがある（同じアカウントのため）
   - 本番の接続（api_server の中）とは別のログイン。本番の接続は次の仕事でログインし直す
@@ -244,6 +245,19 @@ def _h(salt, text, n=8):
     return hashlib.sha256((salt + "\x00" + text).encode("utf-8")).hexdigest()[:n]
 
 
+def _csv_day(v, y=None, m=None):
+    """CSV の日付の欄 → 日（int）。本番の CSV は日だけ（"28"・"3"）。"2026/12/28"・"12/28"・"2026-12-28" も読む。
+    年・月が書いてあれば y・m と比べ、違えば None（ほかの月の行）。読めなければ None"""
+    parts = re.findall(r"\d+", v or "")
+    if not parts or len(parts) > 3:
+        return None
+    if len(parts) == 3 and y is not None and (int(parts[0]), int(parts[1])) != (int(y), int(m)):
+        return None
+    if len(parts) == 2 and m is not None and int(parts[0]) != int(m):
+        return None
+    return int(parts[-1])
+
+
 def _norm(name):
     return aa._normalize_staff_text(name or "")
 
@@ -285,7 +299,7 @@ def snapshot(body: bytes, user_name: str, staff_ids: dict, salt: str) -> dict:
         by_hash[h] = c
         if c["user"] == "target":
             target_rows.append(c)
-    target_rows.sort(key=lambda c: (c["date"], c["start"], c["end"]))
+    target_rows.sort(key=lambda c: (_csv_day(c["date"]) or 0, c["date"], c["start"], c["end"]))
     return {"sha256": hashlib.sha256(body).hexdigest(), "rows": len(rows), "row_hashes": dict(hashes),
             "rows_by_hash": by_hash, "target_rows": target_rows}
 
@@ -326,10 +340,9 @@ def precheck(a, pre: dict) -> dict:
     y, m = a.month.split("-")
     start, end = kap._hhmm(a.start), kap._hhmm(a.end)
 
-    def at(day):
-        want = f"{y}/{m}/{int(day):02d}"
+    def at(day):  # 本番の CSV の日付は日だけ（"28"）。両方を int の日にして比べる
         return [r for r in pre["target_rows"]
-                if (r["date"], kap._hhmm(r["start"]), kap._hhmm(r["end"])) == (want, start, end)]
+                if (_csv_day(r["date"], y, m), kap._hhmm(r["start"]), kap._hhmm(r["end"])) == (int(day), start, end)]
 
     problems = []
     src_day = a.to_day if (a.case == "T-D" and a.revert) else a.day
@@ -507,7 +520,8 @@ class RecordingTransport(kap.ApplyTransport):
     書く run では、k 番目の書き込みの本文を dry_run の k 番目の確かめの本文と tokenValue のほかを全部比べ、
     違えば送らずに WriteBodyMismatch を上げる（_guard が fail にする。送っていないので流し直しもしない）。
     同じ run で削除を送った後（T-E の消して足す）は、一覧が替わるので画面の状態の欄（_SCREEN_STATE）が変わりうる。
-      - 追加：_SCREEN_STATE のほかの欄が全部 dry_run の追加と同じなら送る。_SCREEN_STATE の違いは soft_diff に出す
+      - 追加：_SCREEN_STATE のほかの欄が全部 dry_run の追加と同じで、欄の並びも同じなら送る。_SCREEN_STATE の
+        違いは soft_diff に出す（欄の並びだけの違いは止める）
       - 足し直し（削除の後の 2 つ目の追加）：_SCREEN_STATE と区分の欄（_GRADE）のほかが dry_run の追加と同じで、
         区分の欄が元の行（dry_run の削除の確かめの本文）と同じなら送る
     足し直しの見分けは doInitPopup の数による。add_op は 1 回の追加で doInitPopup をちょうど 1 回呼ぶ
@@ -564,8 +578,10 @@ class RecordingTransport(kap.ApplyTransport):
                     rec.update(problem="body_differs", fields=hard,
                                values={k: [_values(exp[i][1]).get(k), _values(body).get(k)] for k in hard
                                        if _SHOW.match(k)})
+                elif [k for k, _ in exp[i][1]] != [k for k, _ in body]:  # 欄の並びだけの違いも替わる証拠が無い
+                    rec.update(problem="body_differs", fields=["<order_or_duplicates>"])
                 else:
-                    rec["soft_diff"] = soft or ["<order>"]
+                    rec["soft_diff"] = soft
             else:
                 a, b = dict(exp[i][1]), dict(body)
                 fields = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
@@ -699,15 +715,22 @@ def state_row(a) -> dict:
 def t_c_row_check(a, state_dir: Path) -> list:
     """T-D・T-E の --write の対象が、T-C で足した試しの行か（T-C.json の行と引数を比べる）。違いのコードの並び。
     月・利用者・開始・終了・職員１・職員２・区分は T-C と同じ。書く行の日は T-C の日。ただし T-D の戻しは
-    T-D で替えた先の日（--to-day が T-D.json の to_day）、T-D を戻す前の T-E も T-D で替えた先の日"""
+    T-D で替えた先の日（--to-day が T-D.json の to_day）、T-D を戻す前の T-E も T-D で替えた先の日。
+    区分は T-C の区分。ただし T-E を戻す前（T-E.json がある）の T-D は T-E で替えた先の区分（T-E.json の
+    to_service）。T-E の戻しは --to-service も T-E.json の to_service と比べる"""
     tc = json.loads((state_dir / "T-C.json").read_text(encoding="utf-8"))
     row = tc.get("row") if isinstance(tc, dict) else None
     if not isinstance(row, dict):
         return ["t_c_row_missing"]
+    te_file = state_dir / "T-E.json"
+    te_row = (json.loads(te_file.read_text(encoding="utf-8")).get("row") or {}) if te_file.exists() else None
+    service = te_row.get("to_service") if (te_row is not None and a.case != "T-E") else row.get("service")
     pairs = (("month", a.month, tc.get("month")), ("user_id", a.user_id, tc.get("user_id")),
              ("staff1", a.staff1, row.get("staff1")), ("staff2", a.staff2, row.get("staff2")),
-             ("service", a.service, row.get("service")))
+             ("service", a.service, service))
     problems = [k for k, mine, theirs in pairs if mine != theirs]
+    if a.case == "T-E" and a.revert and (te_row is None or a.to_service != te_row.get("to_service")):
+        problems.append("to_service")
     for k in ("start", "end"):
         if kap._hhmm(getattr(a, k)) != kap._hhmm(row.get(k) or ""):
             problems.append(k)

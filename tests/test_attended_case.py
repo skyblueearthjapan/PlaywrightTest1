@@ -693,6 +693,20 @@ def test_after_delete_day_selected_only_passes_as_soft_diff(adds, base, mode):
     assert (R.writes[-1]["mode"], R.writes[-1]["soft_diff"]) == (mode, ["daySelected"]) and R.mismatch == []
 
 
+def test_after_delete_field_order_only_difference_is_blocked():
+    """削除の後の追加で、値は同じでも欄の並びだけが違えば送らない（替わる証拠が無い）"""
+    R = after_delete(1)
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        R._compare("regisMonthlyShiftsFromPopup", list(reversed(ADD)))
+    assert (e.value.info["problem"], e.value.info["fields"]) == ("body_differs", ["<order_or_duplicates>"])
+    assert "soft_diff" not in e.value.info and R.writes == [{"what": "dellMonthlyShiftsFromPopup"}]
+    R = after_delete(1)  # 画面の状態の違いがあっても、並びが違えば止める
+    body = [(k, "5" if k == "daySelected" else v) for k, v in ADD]
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        R._compare("regisMonthlyShiftsFromPopup", body[1:] + body[:1])
+    assert e.value.info["fields"] == ["<order_or_duplicates>"]
+
+
 def test_screen_state_is_only_day_selected_and_name_screen():
     allowed = [k for k in ("daySelected", "nameScreen", "listDayStr", "inPopupAmount", "insuranceDivOff", "userId",
                            "inPopupDiscountRate", "idMonthlyDetails") if ac._SCREEN_STATE.match(k)]
@@ -758,3 +772,63 @@ def test_add_op_calls_do_init_popup_once_per_add(tmp_path):
                     edits={"5001": ej2(est=("02", "01", "01")), "5300": ej2(accompany=False, est=("02", "01", "01"))})
     assert run_main(tmp_path / "r", kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_SEI)])[0] == 3
     assert paths(kpk).count(INIT) == 3 and ac.RecordingTransport.adds_after_delete == 2
+
+
+def test_t_d_while_t_e_forward_compares_service_with_t_e_to_service(tmp_path):
+    """T-E を戻す前（T-E.json がある）の T-D は、T-E で替えた先の区分と比べる。戻した後は T-C の区分"""
+    need_t_c(tmp_path)
+    state = tmp_path / "state"
+    (state / "T-E.json").write_text(json.dumps({"case": "T-E", "row": {"day": 5, "service": "精神基本療養費Ⅰ・正看",
+                                                                      "to_service": "精神基本療養費Ⅰ・准看"}},
+                                               ensure_ascii=False), encoding="utf-8")
+    p = ac.parse_args
+    d_jun = case_args("T-D", 5, "09:00", "09:35", "201", "202", "psy-jun", "--to-day", "6")
+    assert ac.t_c_row_check(p(d_jun), state) == [] and ac.t_c_row_check(p(D_ARGS), state) == ["service"]
+    assert ac.t_c_row_check(p(E_ARGS + ["--revert"]), state) == []  # T-E 自身は T-C の区分と比べる
+    (state / "T-E.json").replace(state / "T-E.reverted.json")
+    assert ac.t_c_row_check(p(D_ARGS), state) == [] and ac.t_c_row_check(p(d_jun), state) == ["service"]
+
+
+def test_t_e_revert_refuses_to_service_other_than_t_e_state(tmp_path):
+    """T-E の戻しは --to-service が T-E.json の替えた先の区分と同じでないと止める"""
+    need_t_c(tmp_path)
+    state = tmp_path / "state"
+    (state / "T-E.json").write_text(json.dumps({"case": "T-E", "row": {"day": 5, "service": "精神基本療養費Ⅰ・正看",
+                                                                      "to_service": "精神基本療養費Ⅰ・准看"}},
+                                               ensure_ascii=False), encoding="utf-8")
+    p = ac.parse_args
+    other = case_args("T-E", 5, "09:00", "09:35", "201", "202", "psy-sei", "--to-service", "gen-jun", "--revert")
+    assert ac.t_c_row_check(p(other), state) == ["to_service"]
+    assert ac.t_c_row_check(p(E_ARGS + ["--revert"]), state) == []
+    kpk = FakeKaipoke(a_routes())
+    code, steps, _ = run_main(tmp_path, kpk, other + ["--write"], [])
+    ab = step(steps, "abort")[0]
+    assert code == 2 and (ab["reason"], ab["problems"]) == ("t_c_row_mismatch", ["to_service"]) and kpk.calls == []
+
+
+def test_csv_day_reads_bare_day_and_full_date():
+    """本番の CSV の日付は日だけ（"28"・"3"）。年月つきも読み、ほかの月なら None"""
+    assert [ac._csv_day(v, "2026", "12") for v in ("28", "3", "03", "2026/12/28", "12/28", "2026-12-28")] == \
+        [28, 3, 3, 28, 28, 28]
+    assert [ac._csv_day(v, "2026", "12") for v in ("2026/11/28", "11/28", "", "x")] == [None, None, None, None]
+
+
+def test_precheck_matches_bare_day_rows_like_production():
+    """12/6 の本番の T-A の dry_run：CSV の日付が "28" だけで source_rows:0 になった。日を int にそろえて比べる"""
+    row = {"date": "28", "start": "09:30", "end": "10:05", "service": "精神基本療養費Ⅰ・准看",
+           "staff1": "staff:4592005", "staff2": ""}
+    pre = {"target_rows": [row, {**row, "date": "3"}]}
+    a = ac.parse_args(["--case", "T-A", "--user-id", "11801866", "--month", "2026-12", "--day", "28", "--start",
+                       "09:30", "--end", "10:05", "--staff1", "4592005", "--staff2", "4465191", "--service", "psy-jun"])
+    assert ac.precheck(a, pre) == {"ok": True, "problems": [], "expect": {
+        "source_day": 28, "destination_day": None, "start": "09:30", "end": "10:05",
+        "service": "精神基本療養費Ⅰ・准看", "staff1": "staff:4592005", "staff2": ""}}
+    two = {**row, "date": "30", "staff2": "staff:4465191"}
+    d = ac.parse_args(["--case", "T-D", "--user-id", "11801866", "--month", "2026-12", "--day", "30", "--to-day",
+                       "31", "--start", "09:30", "--end", "10:05", "--staff1", "4592005", "--staff2", "4465191",
+                       "--service", "psy-jun"])
+    assert ac.precheck(d, {"target_rows": [two]})["ok"] is True
+    assert ac.precheck(d, {"target_rows": [two, {**two, "date": "31"}]})["problems"] == ["destination_has_row"]
+    c = ac.parse_args(["--case", "T-C", "--user-id", "11801866", "--month", "2026-12", "--day", "30", "--start",
+                       "09:30", "--end", "10:05", "--staff1", "4592005", "--staff2", "4465191", "--service", "psy-jun"])
+    assert ac.precheck(c, {"target_rows": [two]})["problems"] == ["destination_has_row"]
