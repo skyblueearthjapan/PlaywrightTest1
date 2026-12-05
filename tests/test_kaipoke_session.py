@@ -19,7 +19,10 @@ import lib.kaipoke_session as ks  # noqa: E402
 # 段階 6 で apply_two_staff・apply_grade_change を、月の展開の旗 expand を足した）
 ALL_RPA = {"export": "rpa", "events_read": "rpa", "actual": "rpa", "care_record": "rpa", "events_write": "rpa",
            "apply_edit_staff": "rpa", "apply_edit_time": "rpa", "apply_delete": "rpa", "apply_add": "rpa",
-           "apply_date_change": "rpa", "apply_two_staff": "rpa", "apply_grade_change": "rpa", "expand": "rpa"}
+           "apply_date_change": "rpa", "apply_two_staff": "rpa", "apply_grade_change": "rpa", "expand": "rpa",
+           # 12/5：残りの RPA の旗（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md）
+           "apply_two_staff_change": "rpa", "apply_two_staff_add": "rpa", "apply_psychiatric_30min": "rpa",
+           "apply_three_staff": "rpa", "apply_care_insurance": "rpa", "events_delete": "rpa"}
 
 SECRET = "pw-SECRET-xyz"
 # 昼（JST 12:00）＝夜に閉じる時間の外

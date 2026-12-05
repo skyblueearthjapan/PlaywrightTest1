@@ -496,15 +496,16 @@ def test_apply_event_staff_not_found_is_skipped_like_rpa(tmp_path):
     assert (d["status"], d["reason"]) == ("skipped", "staff_not_found") and res["skipped"] == 1
 
 
-def test_apply_event_unknown_stops_http_rest_but_rpa_part_runs(tmp_path):
-    kpk = FakeKaipoke({INIT: popup_html(), ADD: '<input id="isErrorPopup" value="true">'})
-    res, rpa = apply(tmp_path, kpk, [ev_corr(), ev_corr(start_time_to="15:00", end_time_to="15:30"), sched()],
-                     Weeks(week_html()))
+def test_apply_event_unknown_is_error_and_the_rest_continue(tmp_path):
+    """12/5：書いたか分からないイベントの行は error（流し直さない）。イベントは 1 件ずつ独立なので、ほかの行は続ける
+    （「1 件の失敗で残りが飛ぶ」の手当て）。RPA の分も送る"""
+    kpk = FakeKaipoke({INIT: popup_html(), ADD: ['<input id="isErrorPopup" value="true">', ADDED]})
+    weeks = Weeks(week_html(), week_html(), week_html([("301", "2026-12-08", "9002", "15:00", "15:30", "勉強会")]))
+    res, rpa = apply(tmp_path, kpk, [ev_corr(), ev_corr(start_time_to="15:00", end_time_to="15:30"), sched()], weeks)
     d = res["details"]
     assert [(x["status"], x.get("reason"), x["engine"]) for x in d] == [
-        ("error", "add_may_have_registered", "http"), ("skipped", "not_attempted_page_broken", "http"),
-        ("success", None, "rpa")]
-    assert len(rpa.calls) == 1 and len(sent(kpk, ADD)) == 1 and res["stop_reason"] == "write_unverified"
+        ("error", "add_may_have_registered", "http"), ("success", None, "http"), ("success", None, "rpa")]
+    assert len(rpa.calls) == 1 and len(sent(kpk, ADD)) == 2 and "stop_reason" not in res
 
 
 def test_apply_flags_all_rpa_keeps_events_on_rpa(tmp_path):
@@ -512,6 +513,95 @@ def test_apply_flags_all_rpa_keeps_events_on_rpa(tmp_path):
     res, _ = apply(tmp_path, FakeKaipoke({}), [ev_corr()], Weeks(week_html()), engines={"events_write": "rpa"},
                    rpa=rpa)
     assert len(rpa.calls) == 1 and rpa.calls[0]["limit"] is None
+
+
+# -----------------------------------------------------------------------------
+# /api/apply のイベントの削除の行（12/5・I・旗 events_delete）
+# -----------------------------------------------------------------------------
+
+def ev_del(**kw):
+    c = dict(action="delete", date_from="8", date_to="", start_time_from="13:00", start_time_to="",
+             end_time_from="13:30", end_time_to="", staff1_from="熊澤妙子", staff1_to="")
+    c.update(kw)
+    return ev_corr(**c)
+
+
+def test_is_http_event_delete_and_routes():
+    ok = ev_del()
+    assert kev.is_http_event_delete(ok) and not kev.is_http_event(ok)
+    for bad in (ev_del(start_time_from=""), ev_del(date_from="x"), ev_del(staff1_from="未割当"),
+                ev_del(remarks="", business_type=""), ev_corr(), sched(action="delete")):
+        assert not kev.is_http_event_delete(bad)
+    add = ev_corr()
+    # 旗 events_delete が rpa（既定）なら今と同じく RPA へ渡す（RPA は削除を送らない）
+    assert kap.plan_event_routes([add, ok], {"events_write": "http"}) == ([add], [ok])
+    assert kap.plan_event_routes([add, ok], {"events_delete": "http"}) == ([ok], [add])
+    assert kap.plan_event_routes([add, ok], {"events_write": "http", "events_delete": "http"}) == ([add, ok], [])
+
+
+def test_apply_event_delete_flag_rpa_is_unchanged(tmp_path):
+    """旗が rpa：削除の行は今と同じく run_auto_apply にそのまま渡す（接続は使わない）"""
+    rpa = Recorder()
+    kpk = FakeKaipoke({})
+    res, _ = apply(tmp_path, kpk, [ev_del()], Weeks(week_html([NEW])), engines={"events_write": "http"}, rpa=rpa)
+    assert len(rpa.calls) == 1 and rpa.calls[0]["limit"] is None and kpk.calls == []
+
+
+def test_apply_event_delete_row_goes_http(tmp_path):
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "<html>week</html>"})
+    weeks = Weeks(week_html([NEW]), week_html())
+    res, rpa = apply(tmp_path, kpk, [ev_del(), sched()], weeks, engines={"events_delete": "http"})
+    d = res["details"]
+    assert [(x["action"], x["status"], x["engine"]) for x in d] == [
+        ("event_delete", "success", "http"), ("edit", "success", "rpa")]
+    assert (d[0]["staff"], d[0]["date"]) == ("熊澤妙子", "8")
+    (body,) = sent(kpk, DEL)
+    assert body["bizhncMonthlyServiceDetailsInternalId"] == "9001"
+    (init,) = sent(kpk, INIT)
+    assert (init["showPopupIndividual"], init["staffMemberInternalId"]) == ("3", "301")
+    assert [c["action"] for c in rpa.calls[0]["sheet"]["corrections"]] == ["edit"]
+    assert res["event_total"] == 1
+
+
+def test_apply_event_delete_dry_run_stops_before_delete(tmp_path):
+    kpk = FakeKaipoke({INIT: edit_popup()})
+    res, _ = apply(tmp_path, kpk, [ev_del()], Weeks(week_html([NEW])), engines={"events_delete": "http"},
+                   dry_run=True)
+    assert res["details"][0]["status"] == "success" and DEL not in [c[1] for c in kpk.calls]
+
+
+@pytest.mark.parametrize("week, reason, why", [
+    (week_html(), "entry_not_found", "event_not_found"),
+    (week_html([NEW, ("301", "2026-12-08", "9002", "13:00", "13:30", "勉強会")]), "entry_not_found",
+     "event_not_unique:2"),
+    (week_html([("301", "2026-12-08", "9001", "13:00", "13:45", "勉強会")]), "entry_not_found", "event_not_found"),
+])
+def test_apply_event_delete_not_found_or_ambiguous_is_not_sent(tmp_path, week, reason, why):
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res, _ = apply(tmp_path, kpk, [ev_del()], Weeks(week), engines={"events_delete": "http"})
+    d = res["details"][0]
+    assert (d["status"], d["reason"], d["message"]) == ("failed", reason, why) and kpk.calls == []
+
+
+def test_apply_event_delete_staff_not_on_board_is_skipped(tmp_path):
+    kpk = FakeKaipoke({})
+    res, _ = apply(tmp_path, kpk, [ev_del(staff1_from="知らない人")], Weeks(week_html([NEW])),
+                   engines={"events_delete": "http"})
+    assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("skipped", "staff_not_found")
+
+
+def test_apply_event_delete_still_present_is_error_and_the_rest_continue(tmp_path):
+    """消した後も残っている＝書いたか分からない（error・流し直さない）。ほかの行は続ける（12/5）"""
+    other = ("302", "2026-12-08", "9003", "15:00", "15:30", "勉強会")
+    second = popup_html(staff="302", edit={"start": "15:00", "end": "15:30", "master": "13", "filled": dict(
+        EDIT_FILLED, bizhncMonthlyServiceDetailsInternalId="9003")}, masters=(("0", "-"), ("13", "勉強会")))
+    kpk = FakeKaipoke({INIT: [edit_popup(), second], DEL: "x"})
+    weeks = Weeks(week_html([NEW, other]), week_html([NEW, other]), week_html([NEW]))
+    res, _ = apply(tmp_path, kpk, [ev_del(), ev_del(staff1_from="高岡真由美", start_time_from="15:00",
+                                                    end_time_from="15:30")], weeks, engines={"events_delete": "http"})
+    d = res["details"]
+    assert [(x["status"], x.get("reason")) for x in d] == [("error", "delete_not_verified"), ("success", None)]
+    assert "event_still_present" in d[0]["message"] and len(sent(kpk, DEL)) == 2 and "stop_reason" not in res
 
 
 # -----------------------------------------------------------------------------

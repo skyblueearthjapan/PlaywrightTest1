@@ -30,10 +30,12 @@
     （not_attempted_page_broken）。らく助が後で送り直しても、2. の重なりの確かめで二重にならない。
   - 通信の失敗（送る前）が 2 件続いたら止める。止める合図（/api/stop）は 1 件の区切りで見る。
 
-削除（delete_event_op）は、今の RPA もらく助も使わない（設計 §6-2）。立ち会いの試しで足したイベントを消すためだけに
-作った。編集の窓（showIndividualEdit → 同じ initIndividualPopup、form initPopupIndividual・showPopupIndividual=3）は
-まだ実地で開いていないので、窓に要る欄が 1 つでも無い・値が合わなければ、何も送らずに止める。
-**削除は立ち会いの試しで確かめるまで、API からは呼ばない。**
+削除（delete_event_op）は、今の RPA は送らない（設計 §6-2）。立ち会いの試しで足したイベントを消すために作り、
+12/5 の立ち会いで動いた（削除 33 秒・残りなし）。編集の窓（showIndividualEdit → 同じ initIndividualPopup、
+form initPopupIndividual・showPopupIndividual=3）の要る欄が 1 つでも無い・値が合わなければ、何も送らずに止める。
+12/5（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md の I）：/api/apply のイベントの削除の行を、旗
+engine.events_delete が http のときだけ delete_event_row_op で送る（職員は週の画面の名前から、イベントは職員・日・
+開始・終了・名前で 1 件に絞る）。旗が rpa（既定）なら今と同じく送らない。
 
 記録（log）に職員のお名前・イベントの名前は書かない。
 """
@@ -534,8 +536,23 @@ def is_http_event(c) -> bool:
                 and kap._hhmm(c.start_time_to) and kap._hhmm(c.end_time_to) and event_title(c))
 
 
+def is_http_event_delete(c) -> bool:
+    """/api/apply のイベントの削除の行で、直接送れるもの（消す前の日・時刻・職員・名前がそろう）"""
+    return bool(c.is_event() and c.action == "delete" and kap._day_ok(c.date_from) and kap._staff_ok(c.staff1_from)
+                and kap._hhmm(c.start_time_from) and kap._hhmm(c.end_time_from) and event_title(c))
+
+
 def event_detail(c, status, reason=None, message=""):
-    """今の run_auto_apply の Phase 2 の details と同じ鍵（engine を足す）"""
+    """今の run_auto_apply の Phase 2 の details と同じ鍵（engine を足す）。削除の行は action が event_delete で、
+    職員・日は消す前の値"""
+    if c.action == "delete":
+        d = {"staff": c.staff1_from, "date": c.date_from, "action": "event_delete", "business_type": c.business_type,
+             "event_name": c.remarks, "status": status, "engine": "http"}
+        if reason is not None:
+            d["reason"] = reason
+        if message:
+            d["message"] = message
+        return d
     d = {"staff": c.staff1_to, "date": c.date_to, "action": "event_add", "business_type": c.business_type,
          "event_name": c.remarks, "status": status, "engine": "http"}
     if reason is not None:
@@ -547,6 +564,8 @@ def event_detail(c, status, reason=None, message=""):
 
 def apply_event_row(job, month: str, c, dry_run: bool, read_week=read_week_html):
     """1 行を送る。返り (details の 1 件, 合図)。合図は kaipoke_apply._step と同じ"""
+    if c.action == "delete":
+        return _apply_event_delete_row(job, month, c, dry_run, read_week)
     date_str = f"{month}-{int(c.date_to):02d}"
     out, sig = kap._step(job, lambda t: add_event_op(
         t, read_week, date_str=date_str, start=kap._hhmm(c.start_time_to), end=kap._hhmm(c.end_time_to),
@@ -561,3 +580,30 @@ def apply_event_row(job, month: str, c, dry_run: bool, read_week=read_week_html)
     if out["reason"] == "staff_not_found":
         return event_detail(c, "skipped", "staff_not_found", out["message"]), sig  # 今の RPA と同じ skipped
     return event_detail(c, "failed", out["reason"] or "register_failed", out["message"]), sig
+
+
+def delete_event_row_op(t, read_week, *, date_str, start, end, title, staff_name, dry_run):
+    """/api/apply のイベントの削除の行（12/5・I）。職員を名前で引き、職員・日・開始・終了・名前で 1 件に絞って
+    delete_event_op で消す。当たらない・2 件以上は送らない（entry_not_found。今の予定の削除と同じ扱い）"""
+    html = _week(t, read_week, date_str)
+    staff_id = _staff_by_name(html, staff_name)
+    hits = _same(_tasks(html), staff_id, date_str, start, end, title)
+    if len(hits) != 1:
+        raise kap._Fail("entry_not_found", f"event_not_unique:{len(hits)}" if hits else "event_not_found")
+    return delete_event_op(t, read_week, date_str=date_str, staff_id=staff_id, task_id=hits[0]["kaipoke_task_id"],
+                           start=start, end=end, title=title, dry_run=dry_run)
+
+
+def _apply_event_delete_row(job, month, c, dry_run, read_week):
+    date_str = f"{month}-{int(c.date_from):02d}"
+    out, sig = kap._step(job, lambda t: delete_event_row_op(
+        t, read_week, date_str=date_str, start=kap._hhmm(c.start_time_from), end=kap._hhmm(c.end_time_from),
+        title=event_title(c), staff_name=c.staff1_from, dry_run=dry_run))
+    o = out["o"]
+    if o == "done":
+        return event_detail(c, "success"), sig
+    if o == "unknown":
+        return event_detail(c, "error", "delete_not_verified", f"{out['message']}（{ka.UNKNOWN_ADVICE}）"), sig
+    if out["reason"] == "staff_not_found":
+        return event_detail(c, "skipped", "staff_not_found", out["message"]), sig  # 追加の行と同じ skipped
+    return event_detail(c, "failed", out["reason"] or "delete_error", out["message"]), sig

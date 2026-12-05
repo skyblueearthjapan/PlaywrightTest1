@@ -813,7 +813,16 @@ VPS側で `correction_data` をファイルに保存してから `run_auto_apply
 ### 9-4. 直接の送信（http）の口 - 段階 4（`lib/kaipoke_apply.py`）
 
 旗（`config/engine.json`・`/api/config` の `engine`）：`apply_edit_staff`・`apply_edit_time`・`apply_delete`・
-`apply_add`・`apply_date_change`。既定は `rpa`（今のまま `run_auto_apply()` をそのまま呼ぶ）。
+`apply_add`・`apply_date_change`、段階 6 の `apply_two_staff`・`apply_grade_change`。既定は `rpa`（今のまま
+`run_auto_apply()` をそのまま呼ぶ）。
+
+12/5 に残りの RPA の旗を足した（既定 `rpa`。CareFlow02 `docs/plans/kaipoke-rpa-remaining-http-design-2026-12-05.md`）：
+`apply_two_staff_change`（2 人目を足す・外す）・`apply_two_staff_add`（2 名訪問の追加、2 名訪問の日の変更・区分の
+変更は `apply_date_change`／`apply_grade_change` も要る）・`apply_psychiatric_30min`（精神の 30 分ちょうど）・
+`apply_three_staff`（3 人の行）・`apply_care_insurance`（介護保険の削除）・`events_delete`（イベントの削除の行。
+今の RPA は送らない）。`events_delete` 以外は、実地で確かめるまで（`lib/kaipoke_apply.HTTP_OBSERVED`）旗が `http`
+でも RPA に回す。振り分けは「その利用者の行が全部、今の旗で直接送れる（その行に要る旗がどれも `http`）」とき
+だけ http。
 
 - 振り分けは利用者ごと。その利用者の予定の行が全部 http の対象（医療保険・1 人訪問・担当あり・請求区分の
   変更なし・日と時刻が読める・追加と日の変更はサービス内容あり・精神の 30 分の追加と日の変更でない）で、
@@ -837,11 +846,12 @@ VPS側で `correction_data` をファイルに保存してから `run_auto_apply
 - 担当を替える（追加も含む）のに本文に `chargeStaff1JobDivision1` が無ければ、送らずに `failed`
   （`register_failed`、`message: job_division_field_missing`）。
 - 理由のコードは新しく作っていない（上の一覧と、RPA の `old_row_remains_ambiguous`・
-  `not_attempted_page_broken` を使う）。書いたか分からない行が出たら、http の残りは
-  `skipped`＋`not_attempted_page_broken` にして送らない（`result.stop_reason: write_unverified`）。
-  RPA の分は、接続の仕事の時間切れ（`call_timeout`：接続がまだ書いているかもしれない）のときだけ同じく
-  送らない。ほかの「書いたか分からない」（返りの確かめの違い・送った後のセッション切れなど）は、接続の仕事が
-  終わっているので、RPA の分（ほかの利用者・イベント）は送る。通信の失敗が 2 件続いたときは、http・RPA とも
+  `not_attempted_page_broken` を使う）。書いたか分からない行が出たら、**その利用者の**残りの行は
+  `skipped`＋`not_attempted_page_broken` にして送らない（利用者の中の順を保つため）。ほかの利用者・イベントの
+  行は 1 件ずつ続けて送る（12/5 から。「1 件の失敗で残りが飛ぶ」の手当て。`stop_reason` は付けない）。
+  接続の仕事の時間切れ（`call_timeout`：接続がまだ書いているかもしれない）のときだけは、http の残りも
+  RPA の分も送らない（`result.stop_reason: write_unverified`）。イベントの削除の行（`action: event_delete`）の
+  書いたか分からないは `status: error`・`reason: delete_not_verified`。通信の失敗が 2 件続いたときは、http・RPA とも
   送らない（`stop_reason: page_broken`）。
 - 止める合図（`/api/stop`）は 1 件ごとと、RPA の分を呼ぶ直前に見る（`run_auto_apply()` は始めに合図を消す
   ため）。合図があれば RPA の分は呼ばず、`details[]` にも載せない（`result.stopped: true`）。

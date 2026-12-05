@@ -19,7 +19,10 @@
   （/api/config で動いたまま変えられる）。段階 3 の月の実績の操作は lib/kaipoke_actual.py。
   段階 4 の予定の反映は行の種類ごとの旗 apply_edit_staff・apply_edit_time・apply_delete・apply_add・
   apply_date_change、段階 6 の apply_two_staff・apply_grade_change（lib/kaipoke_apply.py）。
-  段階 5 のイベントの書き込みは engine.events_write（lib/kaipoke_events.py）。月の展開は engine.expand
+  12/5 の残りの旗 apply_two_staff_change・apply_two_staff_add・apply_psychiatric_30min・apply_three_staff・
+  apply_care_insurance（実地で確かめるまでは旗が http でも RPA。kaipoke_apply.HTTP_OBSERVED）。
+  段階 5 のイベントの書き込みは engine.events_write、イベントの削除は engine.events_delete
+  （lib/kaipoke_events.py）。月の展開は engine.expand
   （lib/kaipoke_expand.py）。
   既定は "rpa"（今のまま）。"rpa" の間は、この部品のスレッドもブラウザも作らない。
 """
@@ -51,12 +54,16 @@ NIGHT_CLOSE_HOURS_JST = (23, 5)   # この間（23:00〜翌 5:00 JST）は、ジ
 JST = _dt.timezone(_dt.timedelta(hours=9))
 
 # 段階 4（予定の反映 /api/apply）は行の種類ごとに旗を分ける（lib/kaipoke_apply.py）。段階 6 で 2 名訪問の行と
-# 請求区分の変更の旗を足した
+# 請求区分の変更の旗を足した。12/5 に残りの RPA の旗（2 人目を足す・外す、2 名訪問の追加・日の変更・区分の変更、
+# 精神の 30 分ちょうど、3 人の行、介護保険）を足した（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md）
 APPLY_ENGINE_OPS = ("apply_edit_staff", "apply_edit_time", "apply_delete", "apply_add", "apply_date_change",
-                    "apply_two_staff", "apply_grade_change")
+                    "apply_two_staff", "apply_grade_change",
+                    "apply_two_staff_change", "apply_two_staff_add", "apply_psychiatric_30min",
+                    "apply_three_staff", "apply_care_insurance")
 # 段階 5：イベント（個別業務）の書き込み（/api/individual-tasks-apply と /api/apply のイベントの行）
+# events_delete：/api/apply のイベントの削除の行（12/5 に足した。今の RPA は送らない）
 # expand：月の展開（/api/expand・lib/kaipoke_expand.py）
-ENGINE_OPS = ("export", "events_read", "actual", "care_record", "events_write") + APPLY_ENGINE_OPS + ("expand",)
+ENGINE_OPS = ("export", "events_read", "actual", "care_record", "events_write") + APPLY_ENGINE_OPS +     ("expand", "events_delete")
 ENGINE_VALUES = ("rpa", "http")
 DEFAULT_ENGINE = "rpa"
 

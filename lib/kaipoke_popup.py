@@ -584,13 +584,16 @@ def _is_unset(v) -> bool:
     return js_val(v) in ("", "-999")
 
 
-def staff_fields(monthly: dict, insurance_radio: str, overrides=None) -> list:
+def staff_fields(monthly: dict, insurance_radio: str, overrides=None, accompany_overrides=None) -> list:
     """担当の欄（§2-3）。overrides = {(行番号 1 始まり, k): 職員ID}（職種は listCareHelper の defaultJobDivision）
 
     元の値が入っている（空・-999 でない）のに選択肢（listCareHelper・jobDivisionList）に無いときは、
     黙って -999 にせずに止める（staff_not_in_list・job_division_not_in_list）。
+    accompany_overrides = {(行, k): 真偽}（k=2,3）：同行の印を窓の値の代わりにこの値で送る（真なら "true"、
+    偽なら送らない。仕様 §2-3 のチェックボックスと同じ）。無い (行, k) は窓の値のまま。
     """
     overrides = overrides or {}
+    accompany_overrides = accompany_overrides or {}
     m = monthly or {}
     dtos = m.get("lsActDateDto") or []
     jobs = _opt_values(m.get("jobDivisionList"))
@@ -628,6 +631,10 @@ def staff_fields(monthly: dict, insurance_radio: str, overrides=None) -> list:
             if job_enabled and jv != "" and jobs:
                 out.append((f"chargeStaff{k}JobDivision{i}", "-999" if _is_unset(jv) else js_val(jv)))
             if k in (2, 3):
+                if (i, k) in accompany_overrides:
+                    if accompany_overrides[(i, k)]:
+                        out.append((f"chargeStaff{k}AccompanyFlag{i}", "true"))
+                    continue
                 av = dto.get(f"chargeStaff{k}AccompanyFlag")
                 if av != "" and parse_accompany(av):
                     out.append((f"chargeStaff{k}AccompanyFlag{i}", "true"))
@@ -679,12 +686,13 @@ def helper_entry(monthly: dict, staff_id: str, row: int = 1):
 def build_popup_body(static: dict, R: dict, M, *, mode: str, ym: str, user_id: str, radio_insurance: str,
                      token: str, name_screen: str = "", id_detail: str = "", day_selected: str = "",
                      plan_radio=None, estimates=None, times=None, list_day=None, flags=None,
-                     staff_overrides=None, sticky=None) -> list:
+                     staff_overrides=None, sticky=None, accompany_overrides=None) -> list:
     """doEditPopup・doInitPopup などの返り（R=result, M=monthly）から、画面が送る #formPopup の本文を作る。
 
     決まった 48 項目を並べるのではなく、R/M にある値をすべて仕様の規則で写し、指定の欄だけ替える。
     estimates = {番号(1 始まり): 値} / times = {'start': 'HH:MM', 'end': 'HH:MM'} /
-    staff_overrides = {(行, k): 職員ID} / sticky = 画面に残る状態（inPopupDiscount）
+    staff_overrides = {(行, k): 職員ID} / sticky = 画面に残る状態（inPopupDiscount） /
+    accompany_overrides = {(行, k): 真偽}（同行の印。staff_fields を見る）
     """
     R = R or {}
     static = static or {}
@@ -783,7 +791,7 @@ def build_popup_body(static: dict, R: dict, M, *, mode: str, ym: str, user_id: s
         pairs.append(("inPopupPlanAchievementsDivision", plan_radio))
     pairs.append(("listDayStr", list_day if list_day is not None else list_day_str(M, ym)))
     if M is not None:
-        pairs += staff_fields(M, radio_insurance, staff_overrides)
+        pairs += staff_fields(M, radio_insurance, staff_overrides, accompany_overrides)
     pairs += [("nameScreen", name_screen), ("idMonthlyDetails", id_detail), ("daySelected", day_selected),
               ("userId", static.get("userId", "")), ("isBoxSearch", static.get("isBoxSearch", "0"))]
     return pairs

@@ -396,8 +396,11 @@ def test_psychiatric_30min_add_and_date_change_stay_on_rpa(monkeypatch):
     assert kap.classify(corr(action="date_change", date_to="6", end_time_to="09:30")) is None
     # 元の行を足し直すときに 30 分になる日の変更も RPA
     assert kap.classify(corr(action="date_change", date_to="6", end_time_from="09:30")) is None
-    monkeypatch.setattr(kap, "PSYCHIATRIC_30MIN_HTTP", True)
-    assert kap.classify(add_corr(**psy)) == "apply_add"
+    # 実地で確かめただけでは送らない（値が決まっていない）。両方そろうと H の旗が要る行になる
+    monkeypatch.setitem(kap.HTTP_OBSERVED, "psychiatric_30min", True)
+    assert kap.classify(add_corr(**psy)) is None
+    monkeypatch.setattr(kap, "PSYCHIATRIC_30MIN_DIVISION", "01")
+    assert kap.route(add_corr(**psy)) == ("apply_add", ("apply_add", "apply_psychiatric_30min"))
 
 
 def test_job_division_field_missing_is_not_sent(tmp_path, monkeypatch):
@@ -473,24 +476,34 @@ def test_user_not_found_is_skipped_like_rpa(tmp_path):
 # 送った後の失敗：error・流し直さない・残りを送らない
 # -----------------------------------------------------------------------------
 
-def test_write_then_verify_failure_is_error_and_stops_the_rest_of_http(tmp_path):
-    """確かめの違い（接続の仕事は終わっている）：http の残りは送らず、RPA の分（ほかの利用者）は送る"""
-    kpk = FakeKaipoke(edit_routes(after=BEFORE))  # 登録の返りに新しい姿の行が無い
+def test_write_then_verify_failure_is_error_and_skips_only_the_same_user(tmp_path):
+    """確かめの違い（接続の仕事は終わっている）：その利用者の残りは送らない（順を保つ）が、ほかの利用者は
+    続けて送り、RPA の分も送る（12/5：「1 件の失敗で残りが飛ぶ」の手当て）"""
+    r = edit_routes()
+    r[REGIS] = [BEFORE, page_html([plan_row("5002", 5, "09:00 ～ 09:35", staff=("203",))], token="b" * 40)]
+    r[EDIT] = [ej(), ej(), ej(staff1="203")]  # 1 人目：登録の返りに新しい姿の行が無い
+
+    def other(h):  # 2 人目の利用者（内部 ID 1002）の一覧
+        return h.replace(f"'{UID}'", "'1002'").replace(f'class="userId" value="{UID}"', 'class="userId" value="1002"')
+    r[SEARCH] = lambda data: other(BEFORE) if "1002" in (data or "") else BEFORE
+    r[REGIS][1] = other(r[REGIS][1])
+    kpk = FakeKaipoke(r)
     cs = [staff_edit(), corr(action="delete", date_from="9", date_to="9"),
-          staff_edit(user_name="佐藤花子"), staff_edit(user_name="山田太郎", business_type="介護保険")]
+          staff_edit(user_name="山田太郎"), staff_edit(user_name="佐藤花子", business_type="介護保険")]
     res, rpa, _ = run(tmp_path, kpk, cs)
     d = res["details"]
     assert (d[0]["status"], d[0]["reason"]) == ("error", "register_failed")
     assert d[0]["message"].startswith("verify_failed:new_row_not_unique")
     assert [x["action"] for x in d] == ["edit", "delete", "edit", "edit"]
     assert d[0]["date"] == "5" and d[1]["date"] == "9"  # 利用者の中は日付の順
-    assert [(x["status"], x["reason"]) for x in d[1:3]] == [("skipped", "not_attempted_page_broken")] * 2
-    assert (d[3]["engine"], d[3]["status"], d[3]["user"]) == ("rpa", "success", "山田太郎")
+    assert (d[1]["status"], d[1]["reason"]) == ("skipped", "not_attempted_page_broken")  # 同じ利用者の残り
+    assert (d[2]["user"], d[2]["status"], d[2]["engine"]) == ("山田太郎", "success", "http")  # ほかの方は続ける
+    assert (d[3]["engine"], d[3]["status"], d[3]["user"]) == ("rpa", "success", "佐藤花子")
     (call,) = rpa.calls
-    assert [c["user_name"] for c in call["sheet"]["corrections"]] == ["山田太郎"]
-    assert len(sent(kpk, REGIS)) == 1  # 流し直さない
-    assert res["stopped"] and res["stop_reason"] == "write_unverified"
-    assert (res["success"], res["failed"], res["skipped"]) == (1, 1, 2)
+    assert [c["user_name"] for c in call["sheet"]["corrections"]] == ["佐藤花子"]
+    assert len(sent(kpk, REGIS)) == 2  # 書いたか分からない行は流し直さない
+    assert "stopped" not in res and "stop_reason" not in res
+    assert (res["success"], res["failed"], res["skipped"]) == (2, 1, 1)
 
 
 def test_exception_after_write_is_error(tmp_path):
@@ -669,7 +682,7 @@ def test_date_change_add_unknown_does_not_delete(tmp_path):
     kpk = FakeKaipoke(dc_routes(**{REGIS: BEFORE}))
     res, _, _ = run(tmp_path, kpk, [dc_corr()])
     assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("error", "add_may_have_registered")
-    assert DELL not in paths(kpk) and res["stop_reason"] == "write_unverified"
+    assert DELL not in paths(kpk) and "stop_reason" not in res
 
 
 def test_date_change_delete_failed_after_add_is_duplicate(tmp_path):
