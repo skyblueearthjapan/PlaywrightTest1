@@ -237,7 +237,7 @@ def test_default_flags_call_run_auto_apply_unchanged(tmp_path):
     res = kap.apply_with_engine(rpa, correction_sheet=sheet, month=MONTH, headless=False, dry_run=True, limit=3,
                                 action_filter="edit", business_type_filter="医療保険", target_users=["x"],
                                 progress_callback=cb, session=Boom())
-    assert res == {"from": "rpa"}
+    assert res == {"from": "rpa", "unknown": 0, "failed_only": 0}  # 返りには結果不明の数だけ足す
     assert got == [dict(correction_sheet=sheet, month=MONTH, headless=False, dry_run=True, limit=3,
                         action_filter="edit", business_type_filter="医療保険", target_users=["x"],
                         progress_callback=cb)]
@@ -504,6 +504,8 @@ def test_write_then_verify_failure_is_error_and_skips_only_the_same_user(tmp_pat
     assert len(sent(kpk, REGIS)) == 2  # 書いたか分からない行は流し直さない
     assert "stopped" not in res and "stop_reason" not in res
     assert (res["success"], res["failed"], res["skipped"]) == (2, 1, 1)
+    # failed は今までどおり error も含む。unknown（書けたか分からない）と failed_only（本当の失敗）を別に返す
+    assert (res["unknown"], res["failed_only"]) == (1, 0)
 
 
 def test_exception_after_write_is_error(tmp_path):
@@ -849,6 +851,7 @@ def test_mixed_job_rpa_exception_marks_rpa_rows_error(tmp_path):
     assert all(x["message"] == "rpa_part_failed: RuntimeError; 要目視" and x["engine"] == "rpa" for x in d[1:])
     assert (d[5]["action"], d[5]["staff"]) == ("event_add", "熊澤妙子")
     assert (res["success"], res["failed"]) == (1, 5)
+    assert (res["unknown"], res["failed_only"]) == (5, 0)
     assert res["rpa_error"] == "login failed" and res["warnings"][0]["type"] == "rpa_error"
 
 
@@ -868,6 +871,31 @@ def test_mixed_job_rpa_result_missing_rows_are_error(tmp_path):
     rpa = Recorder(result={"success": 0, "failed": 0, "skipped": 0, "warnings": [], "details": [], "stopped": True})
     res, _, _ = run(tmp_path, kpk, cs, rpa=rpa)
     assert [x["engine"] for x in res["details"]] == ["http"] and res["failed"] == 0
+
+
+def test_progress_and_result_count_unknown_rows_separately(tmp_path):
+    """進み具合と返りに unknown（status=error の行の数）を載せる。RPA の返りの error 行も数える"""
+    kpk = FakeKaipoke(edit_routes())
+    rpa = Recorder(result={"success": 0, "failed": 2, "skipped": 0, "warnings": [], "details": [
+        {"user": "山田太郎", "date": "5", "action": "edit", "business_type": "介護保険", "status": "error",
+         "reason": "Timeout"},
+        {"user": "山田太郎", "date": "7", "action": "delete", "business_type": "介護保険", "status": "failed",
+         "reason": "entry_not_found"}]})
+    cs = [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険"),
+          corr(user_name="山田太郎", business_type="介護保険", action="delete", date_from="7", date_to="7")]
+    prog = []
+    res, _, _ = run(tmp_path, kpk, cs, rpa=rpa, progress=prog.append)
+    assert (res["success"], res["failed"], res["unknown"], res["failed_only"]) == (1, 2, 1, 1)
+    assert prog and all("unknown" in p for p in prog) and prog[0]["unknown"] == 0
+
+
+def test_rpa_only_result_gets_unknown_counts(tmp_path):
+    """旗が全部 rpa のときも、返りに unknown と failed_only を付ける（failed は変えない）"""
+    rpa = Recorder(result={"success": 1, "failed": 2, "skipped": 0, "warnings": [], "details": [
+        {"user": "A", "status": "success"}, {"user": "B", "status": "error"}, {"user": "C", "status": "failed"}]})
+    res = kap.apply_with_engine(rpa, correction_sheet=write_sheet(tmp_path, [staff_edit()]), month=MONTH,
+                                headless=True, dry_run=False, log=lambda *_: None, engines={})
+    assert (res["failed"], res["unknown"], res["failed_only"]) == (2, 1, 1)
 
 
 def test_filters_are_applied_before_routing(tmp_path):

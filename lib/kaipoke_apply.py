@@ -85,6 +85,11 @@ RPA のままにする行（旗が http でも）：医療保険でない行（�
   - 止める合図（/api/stop）は 1 件の区切りと、RPA の分を呼ぶ直前に見る（run_auto_apply は始めに合図を
     消すため）。残りは今の RPA と同じく details に載せない。
 
+件数（返りと進み具合）
+  - failed は今までどおり「書けたか分からない」行（status=error）も含む（らく助の古い版が failed を読むため）。
+  - unknown ＝ status=error の行の数（書けたか分からない・要目視）。failed_only ＝ failed − unknown
+    （本当の失敗だけ）。進み具合にも unknown を載せる。らく助は unknown があれば failed から引いて分けて出す。
+
 試し（dry_run）：validateMonthlyService（削除は checkDeleteMonthlyShiftsFromPopup）まで送って止める。
 返りの形は今の run_auto_apply と同じ（details[] の鍵・status・reason のコード）。details に engine を足す。
 記録（add_log）に患者様のお名前は書かない。
@@ -1176,7 +1181,7 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
     http_event_ids = {id(c) for c in http_events}
     events = [c for c in corrections if c.is_event() and (c.action == "add" or id(c) in http_event_ids)]
     result = {"total": len(corrections), "schedule_total": len(schedule), "event_total": len(events),
-              "success": 0, "failed": 0, "skipped": 0, "warnings": [], "details": [],
+              "success": 0, "failed": 0, "skipped": 0, "unknown": 0, "warnings": [], "details": [],
               "engine": "http+rpa" if rpa_rows else "http"}
     processed = 0
 
@@ -1184,7 +1189,7 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
         if progress_callback:
             progress_callback({"processed": processed, "total": len(corrections), "phase": phase,
                                "current_name": name, "success": result["success"], "failed": result["failed"],
-                               "skipped": result["skipped"]})
+                               "skipped": result["skipped"], "unknown": result["unknown"]})
 
     def _key(d):
         return {"success": "success", "skipped": "skipped"}.get(d["status"], "failed")  # error も failed に数える
@@ -1193,6 +1198,7 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
         nonlocal processed
         result["details"].append(d)
         result[_key(d)] += 1
+        result["unknown"] += d["status"] == "error"
         processed += 1
         progress(phase, d.get("user") or d.get("staff") or "")
 
@@ -1201,6 +1207,7 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
         nonlocal processed
         for d in result["details"][from_index:]:
             result[_key(d)] -= 1
+            result["unknown"] -= d["status"] == "error"
             processed -= 1
         del result["details"][from_index:]
 
@@ -1357,7 +1364,8 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                       offset=lambda: processed, total=len(corrections), log=log, rerouted=rerouted)
     result["execution_time_sec"] = round(time.time() - start_ts, 1)
     result["completed_at"] = _dt.datetime.now().isoformat()
-    log(f"apply(http): 完了 success={result['success']} failed={result['failed']} skipped={result['skipped']}")
+    log(f"apply(http): 完了 success={result['success']} failed={result['failed']} skipped={result['skipped']} "
+        f"unknown={result['unknown']}")
     return result
 
 
@@ -1396,7 +1404,7 @@ def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction
     sheet.parent.mkdir(parents=True, exist_ok=True)
     sheet.write_text(json.dumps({"corrections": [dataclasses.asdict(c) for c in rows]}, ensure_ascii=False,
                                 indent=2), encoding="utf-8")
-    base = {k: result[k] for k in ("success", "failed", "skipped")}
+    base = {k: result[k] for k in ("success", "failed", "skipped", "unknown")}
     done = offset()
     sent = [c for c in rows if c.is_schedule() or (c.is_event() and c.action == "add")]  # RPA が details に載せる行
 
@@ -1418,6 +1426,7 @@ def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction
                 c, _RPA_UNKNOWN_REASON.get(action, "register_failed"), status="error",
                 message=f"rpa_part_failed: {what}; 要目視")))
             result["failed"] += 1
+            result["unknown"] += 1
 
     log(f"apply: 残りの {len(rows)}件を RPA で送ります")
     try:
@@ -1437,6 +1446,7 @@ def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction
         got[k] = got.get(k, 0) + 1
     for k in ("success", "failed", "skipped"):
         result[k] += r.get(k) or 0
+    result["unknown"] += sum(1 for d in r.get("details") or [] if d.get("status") == "error")
     result["warnings"].extend(r.get("warnings") or [])
     if r.get("stopped"):
         result["stopped"] = True
@@ -1466,18 +1476,29 @@ def apply_with_engine(rpa_run, *, correction_sheet, month, headless, dry_run, li
                     target_users=target_users, progress_callback=progress_callback)
     engines = engines or load_engine_config()
     if all(engines.get(op, DEFAULT_ENGINE) != "http" for op in APPLY_ENGINE_OPS + ("events_write", "events_delete")):
-        return rpa_run(**rpa_args)
+        return with_unknown_counts(rpa_run(**rpa_args))
     corrections = filter_corrections(load_correction_sheet(correction_sheet), limit, action_filter,
                                      business_type_filter, target_users)
     http_users, rpa_rows = plan_routes(corrections, engines)
     over = event_delete_overflow(rpa_rows, engines)
     http_events, rpa_rows = plan_event_routes(rpa_rows, engines)
     if not http_users and not http_events:
-        return _with_event_delete_guard(rpa_run(**rpa_args), over, log)
-    return _with_event_delete_guard(run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, month=month, headless=headless,
-                           dry_run=dry_run, correction_sheet=correction_sheet, progress_callback=progress_callback,
-                           session=session, log=log, sleep=sleep, clock=clock, http_events=http_events,
-                           read_week=read_week, engines=engines), over, log)
+        return with_unknown_counts(_with_event_delete_guard(rpa_run(**rpa_args), over, log))
+    return with_unknown_counts(_with_event_delete_guard(
+        run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, month=month, headless=headless,
+                        dry_run=dry_run, correction_sheet=correction_sheet, progress_callback=progress_callback,
+                        session=session, log=log, sleep=sleep, clock=clock, http_events=http_events,
+                        read_week=read_week, engines=engines), over, log))
+
+
+def with_unknown_counts(result):
+    """返りに unknown（status=error の行の数）と failed_only（failed − unknown）を付ける。
+    failed は今までどおり error の行も含む（らく助の古い版が failed を読むため変えない）"""
+    if isinstance(result, dict):
+        details = result.get("details") or []
+        result["unknown"] = sum(1 for d in details if isinstance(d, dict) and d.get("status") == "error")
+        result["failed_only"] = max(0, (result.get("failed") or 0) - result["unknown"])
+    return result
 
 
 def _with_event_delete_guard(result, over, log):

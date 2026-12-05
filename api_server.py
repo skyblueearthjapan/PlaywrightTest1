@@ -1325,7 +1325,7 @@ def api_apply():
         apply_result_store = {"result": None, "completed_at": None, "error": None}
         apply_progress = {
             "processed": 0, "total": 0, "phase": "starting",
-            "current_name": "", "success": 0, "failed": 0, "skipped": 0,
+            "current_name": "", "success": 0, "failed": 0, "skipped": 0, "unknown": 0,
             "updated_at": datetime.now().isoformat(),
         }
 

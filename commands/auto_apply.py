@@ -3244,6 +3244,8 @@ def run_auto_apply(
                 "success": result["success"],
                 "failed": result["failed"],
                 "skipped": result["skipped"],
+                # failed は書けたか分からない行 (status=error) も含む。その数を別に載せる
+                "unknown": sum(1 for d in result["details"] if d.get("status") == "error"),
             })
 
     result = {
