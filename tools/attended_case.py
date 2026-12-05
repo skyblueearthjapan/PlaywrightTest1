@@ -262,9 +262,10 @@ def _norm(name):
     return aa._normalize_staff_text(name or "")
 
 
-def snapshot(body: bytes, user_name: str, staff_ids: dict, salt: str) -> dict:
+def snapshot(body: bytes, user_name: str, staff_ids: dict, salt: str, month: str | None = None) -> dict:
     """CSV（cp932）→ sha256・行数・行のハッシュ（数つき）・伏せた行・対象の方の行。
-    staff_ids は {そろえた職員名: 内部 ID}（当たれば staff:ID、ほかは s:ハッシュ）"""
+    staff_ids は {そろえた職員名: 内部 ID}（当たれば staff:ID、ほかは s:ハッシュ）。month（"2026-12"）は対象の方の行の並べ替えで日を読むときに使う"""
+    y, m = month.split("-") if month else (None, None)
     text = body.decode("cp932")
     rows = list(csv.DictReader(io.StringIO(text)))
     target = _norm(user_name)
@@ -299,7 +300,7 @@ def snapshot(body: bytes, user_name: str, staff_ids: dict, salt: str) -> dict:
         by_hash[h] = c
         if c["user"] == "target":
             target_rows.append(c)
-    target_rows.sort(key=lambda c: (_csv_day(c["date"]) or 0, c["date"], c["start"], c["end"]))
+    target_rows.sort(key=lambda c: (_csv_day(c["date"], y, m) or 0, c["date"], c["start"], c["end"]))
     return {"sha256": hashlib.sha256(body).hexdigest(), "rows": len(rows), "row_hashes": dict(hashes),
             "rows_by_hash": by_hash, "target_rows": target_rows}
 
@@ -817,7 +818,7 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
 
         salt = load_salt(state_dir)
         staff_by_norm = {_norm(n): sid for sid, n in names["staff"].items()}
-        pre = snapshot(csv_fn(sess, a.month, work), names["user"], staff_by_norm, salt)
+        pre = snapshot(csv_fn(sess, a.month, work), names["user"], staff_by_norm, salt, a.month)
         out.emit("csv", when="before", **snap_view(pre))
         pc = out.emit("precheck", **precheck(a, pre))
         if a.write and not pc["ok"]:
@@ -874,7 +875,7 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
             if not a.revert and sent:
                 saved_state["status_points"].append(st_w)  # 戻しで、試しの間に RPA が動いたかを見る点
                 state_file.write_text(json.dumps(saved_state, ensure_ascii=False), encoding="utf-8")
-            post = snapshot(csv_fn(sess, a.month, work), names["user"], staff_by_norm, salt)
+            post = snapshot(csv_fn(sess, a.month, work), names["user"], staff_by_norm, salt, a.month)
             out.emit("csv", when="after", **snap_view(post))
             out.emit("diff", against="this_run_before", **diff_snaps(pre, post))
             out.emit("target", when="after", rows=lookup(job, ym, a.user_id, None, (), days)["rows"])

@@ -76,7 +76,7 @@ def test_repo_default_observed_only_what_attended_tests_proved():
         ("apply_two_staff_change", ("apply_two_staff_change",)),
         ("apply_two_staff_add", ("apply_two_staff_add",)),
         None,                                                              # D：RPA のまま
-        ("apply_grade_change", ("apply_grade_change", "apply_two_staff_add")),
+        ("apply_grade_change", ("apply_grade_change", "apply_two_staff", "apply_two_staff_add")),
         None, None]
     # D は日だけ替える形でも、日と時刻を替える形でも RPA。E でも日・開始が替わる（足してから消す）形は RPA
     assert kap.route(MOVE_TWO.__class__(**{**MOVE_TWO.__dict__, "start_time_to": "10:00", "end_time_to": "10:35"})) is None
@@ -114,7 +114,7 @@ def test_unobserved_cases_call_run_auto_apply_unchanged(tmp_path, monkeypatch):
     (MOVE_TWO, "apply_date_change", ("apply_date_change", "apply_two_staff_add")),
     (two_corr(action="date_change", date_to="6", staff2_from=""), "apply_date_change",
      ("apply_date_change", "apply_two_staff_add")),                        # 1 人の行を 2 名にして動かす
-    (GRADE_TWO, "apply_grade_change", ("apply_grade_change", "apply_two_staff_add")),
+    (GRADE_TWO, "apply_grade_change", ("apply_grade_change", "apply_two_staff", "apply_two_staff_add")),
     (PSY_ADD, "apply_add", ("apply_add", "apply_psychiatric_30min")),
     (corr(action="date_change", date_to="6", end_time_from="09:30"), "apply_date_change",
      ("apply_date_change", "apply_psychiatric_30min")),                    # 足し直しが精神の 30 分
@@ -132,6 +132,46 @@ def test_route_when_observed(monkeypatch, c, kind, flags):
     observe(monkeypatch, *kap.HTTP_OBSERVED, psy_div="01")
     r = kap.route(c)
     assert (r[0] if r else None, r[1] if r else None) == (kind, flags)
+
+
+def _with(c, **kw):
+    return c.__class__(**{**c.__dict__, **kw})
+
+
+@pytest.mark.parametrize("c", [
+    _with(ADD2, start_time_to="09:10", end_time_to="09:45"),               # 2 人目を足す＋時刻
+    _with(ADD2, end_time_to="09:45"),                                      # 2 人目を足す＋終了
+    _with(ADD2, staff1_to="宇田川優莉"),                                    # 2 人目を足す＋担当 1
+    _with(REMOVE2, start_time_to="09:10", end_time_to="09:45"),            # 2 人目を外す＋時刻
+    _with(REMOVE2, staff1_to="宇田川優莉"),                                 # 2 人目を外す＋担当 1
+    _with(ADD2, service_type_from="基本療養費Ⅰ・准看"),                      # サービス内容も替わる
+    _with(GRADE_TWO, end_time_to="09:45"),                                 # E＋終了
+    _with(GRADE_TWO, start_time_to="09:10", end_time_to="09:45"),          # E＋時刻
+    _with(GRADE_TWO, staff1_to="宇田川優莉"),                               # E＋担当 1
+    _with(GRADE_TWO, staff2_to="宇田川優莉"),                               # E＋担当 2
+    _with(GRADE_TWO, staff2_to=""),                                        # E で 2 名→1 人
+    _with(GRADE_TWO, staff2_from=""),                                      # E で 1 人→2 名
+    _with(GRADE_TWO, action="date_change", date_to="6"),                   # E＋日
+])
+def test_only_shapes_proven_on_12_6_go_http(monkeypatch, c):
+    """12/6 の立ち会いの試しで確かめた形（2 人目だけの足し外し・区分だけの変更）のほかは、全部を観察済みにしても RPA"""
+    observe(monkeypatch, *kap.HTTP_OBSERVED, psy_div="01")
+    assert kap.route(c) is None
+    assert kap.plan_routes([c], ALL_HTTP) == ([], [c])
+
+
+def test_proven_shapes_still_go_http_with_repo_defaults():
+    for c, kind in ((ADD2, "apply_two_staff_change"), (REMOVE2, "apply_two_staff_change"),
+                    (GRADE_TWO, "apply_grade_change")):
+        assert kap.route(c)[0] == kind
+        assert kap.plan_routes([c], ALL_HTTP) == ([(c.user_name, [(c, kind)])], [])
+
+
+def test_two_person_grade_change_needs_two_staff_delete_flag():
+    """E は 2 名の行の削除も使うので、apply_two_staff が rpa なら RPA"""
+    engines = {**ALL_HTTP, "apply_two_staff": "rpa"}
+    assert kap.plan_routes([GRADE_TWO], engines) == ([], [GRADE_TWO])
+    assert kap.plan_routes([GRADE_TWO], {**ALL_HTTP, "apply_two_staff_add": "rpa"}) == ([], [GRADE_TWO])
 
 
 def test_observed_but_flag_rpa_keeps_user_on_rpa(monkeypatch):

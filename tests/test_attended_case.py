@@ -189,8 +189,8 @@ KW = dict(user="青栁あい", staff1="熊澤妙子", staff2="高岡真由美", 
     ("T-C", True, "apply_two_staff", ("apply_two_staff",)),
     ("T-D", False, "apply_date_change", ("apply_date_change", "apply_two_staff_add")),
     ("T-D", True, "apply_date_change", ("apply_date_change", "apply_two_staff_add")),
-    ("T-E", False, "apply_grade_change", ("apply_grade_change", "apply_two_staff_add")),
-    ("T-E", True, "apply_grade_change", ("apply_grade_change", "apply_two_staff_add")),
+    ("T-E", False, "apply_grade_change", ("apply_grade_change", "apply_two_staff", "apply_two_staff_add")),
+    ("T-E", True, "apply_grade_change", ("apply_grade_change", "apply_two_staff", "apply_two_staff_add")),
 ])
 def test_cases_route_to_http_only_when_observed_in_process(case, revert, kind, flags):
     c = ac.build_correction(case, revert, **KW)

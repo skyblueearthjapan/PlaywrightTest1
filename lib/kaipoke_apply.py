@@ -24,10 +24,12 @@
 _Unsupported で利用者ごと RPA へ回す）。分からない本文の欄・値は推し量って送らない。
   apply_two_staff_change  A・B：2 人目を足す（1 人の行に）・外す（2 名訪問の行から）→ その場の編集
   apply_two_staff_add     C・D・E：2 名訪問の追加、2 名訪問の日の変更・請求区分の変更（足して消す）。
-                          D・E は apply_date_change／apply_grade_change も http のときだけ。
+                          D・E は apply_date_change／apply_grade_change も http のときだけ。E は 2 名の行の削除
+                          （apply_two_staff）も要り、前後とも 2 名で区分だけ替わる行だけ（ほかは RPA）。
+                          A・B は 2 人目だけが替わる行だけ（時刻・担当 1・サービス内容も替わる行は RPA）。
                           D で日だけを替えるときは、HTTP_OBSERVED["two_staff_move"] なら画面と同じく同じ明細の
                           編集 1 回（12/5 の O-D1）を先に使う。日のほかも替えるときは今までどおり足して消す。
-                          足してから消す順（D と、日・開始も替わる E）は HTTP_OBSERVED["two_staff_add_first"]
+                          足してから消す順（D）は HTTP_OBSERVED["two_staff_add_first"]
                           も要る（12/6：C・E は T-C・T-E で確かめた。D は T-D の編集 1 回が効かず、足して消すは未試験）
   apply_psychiatric_30min H：精神の 30 分ちょうど（本文に inPopupEstimationTimeDivision が付く）。値は
                           PSYCHIATRIC_30MIN_DIVISION（PO・事業所が決める。None の間は送らない）と同じときだけ送る
@@ -147,7 +149,7 @@ _MULTI_STAFF_WARNING = "複数の職員が登録されています"
 HTTP_OBSERVED = {
     "two_staff_change": True,    # A・B：O-A1・O-A2・O-B1、12/6 の T-A・T-B で確かめた
     "two_staff_add": True,       # C・E（消して足す）：O-C1、12/6 の T-C・T-E（と T-C の戻しの 2 名の行の削除）で確かめた
-    "two_staff_add_first": False,  # D と、日・開始も替わる E（足してから消す）：12/6 は試していない
+    "two_staff_add_first": False,  # D（足してから消す）：12/6 は試していない。E は区分だけ替わる行に絞ったので使わない
     "two_staff_move": False,     # D の編集 1 回（日だけ替える）：O-D1。12/6 の T-D は登録が通っても何も変わらなかった
     "psychiatric_30min": False,  # H：O-H1・O-H2、T-H（と PSYCHIATRIC_30MIN_DIVISION）
     "three_staff": False,        # F：O-F1、T-F
@@ -245,9 +247,14 @@ def _classify_two(c, old_ok, new_ok) -> str | None:
     if c.action != "edit" or not (old_ok and new_ok) or c.date_from.strip() != c.date_to.strip():
         return None
     if not (_staff_ok(s2f) and _staff_ok(s2t)):
-        # 2 人目を足す・外す（A・B）。未割当は RPA（上の「段階 6 の決め事」）
+        # 2 人目を足す・外す（A・B）。未割当は RPA（上の「段階 6 の決め事」）。12/6 の T-A・T-B で確かめたのは
+        # 2 人目だけが替わる形。時刻・担当 1・サービス内容も替わる行は RPA
         one_side = (not s2f and _staff_ok(s2t)) or (not s2t and _staff_ok(s2f))
-        return "apply_two_staff_change" if one_side and _observed("two_staff_change") else None
+        rest_same = ((_hhmm(c.start_time_from), _hhmm(c.end_time_from)) == (_hhmm(c.start_time_to), _hhmm(c.end_time_to))
+                     and aa._staff_text_matches(c.staff1_from, c.staff1_to)
+                     and (not (c.service_type_from or "").strip()
+                          or (c.service_type_from or "").strip() == (c.service_type or "").strip()))
+        return "apply_two_staff_change" if one_side and rest_same and _observed("two_staff_change") else None
     changed = ((_hhmm(c.start_time_from), _hhmm(c.end_time_from)) != (_hhmm(c.start_time_to), _hhmm(c.end_time_to))
                or not aa._staff_text_matches(c.staff1_from, c.staff1_to) or not aa._staff_text_matches(s2f, s2t))
     return "apply_two_staff" if changed else None
@@ -311,13 +318,17 @@ def route(c):
         if not kind:
             return None
         if two:
-            # E：2 名訪問の区分の変更は、足す側が 2 名訪問の追加。12/6 の T-E で確かめたのは同じ日・同じ開始の
-            # 「消して足す」だけ。日・開始も替わる（足してから消す）行は two_staff_add_first まで RPA
-            add_first = aa._needs_add_first(c.date_from, c.start_time_from, c.date_to, c.start_time_to)
-            if not (_observed("two_staff_add") and _two_sides_ok(s2f, s2t)
-                    and (not add_first or _observed("two_staff_add_first"))):
+            # E：2 名訪問の区分の変更は、2 名の行の削除（apply_two_staff）と 2 名訪問の追加（apply_two_staff_add）。
+            # 12/6 の T-E で確かめたのは、前後とも 2 名で、日・開始・終了・担当 1・担当 2 が同じ（区分だけ替わる）
+            # 「消して足す」だけ。ほかは RPA
+            only_grade = (c.date_from.strip() == c.date_to.strip()
+                          and (_hhmm(c.start_time_from), _hhmm(c.end_time_from))
+                          == (_hhmm(c.start_time_to), _hhmm(c.end_time_to))
+                          and aa._staff_text_matches(c.staff1_from, c.staff1_to)
+                          and aa._staff_text_matches(s2f, s2t))
+            if not (_observed("two_staff_add") and _staff_ok(s2f) and _staff_ok(s2t) and only_grade):
                 return None
-            return kind, (kind, "apply_two_staff_add") + extra
+            return kind, (kind, "apply_two_staff", "apply_two_staff_add") + extra
         return kind, (kind,) + extra
     if two and c.action == "date_change":
         # D：2 名訪問の日の変更。日だけ替えるなら編集 1 回（O-D1・two_staff_move）を先に使い、ほかは足して消す
