@@ -1192,6 +1192,10 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                                "skipped": result["skipped"], "unknown": result["unknown"]})
 
     def _key(d):
+        # 送らなかった行 (前の行が書けたか分からない・失敗が続いた) は、status が skipped でも
+        # 失敗に数える。らく助は終わった後これを失敗として扱うので、実行中の数とそろえる。
+        if d.get("reason") == NOT_ATTEMPTED:
+            return "failed"
         return {"success": "success", "skipped": "skipped"}.get(d["status"], "failed")  # error も failed に数える
 
     def record(d, phase="phase1"):

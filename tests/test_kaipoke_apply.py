@@ -503,7 +503,7 @@ def test_write_then_verify_failure_is_error_and_skips_only_the_same_user(tmp_pat
     assert [c["user_name"] for c in call["sheet"]["corrections"]] == ["佐藤花子"]
     assert len(sent(kpk, REGIS)) == 2  # 書いたか分からない行は流し直さない
     assert "stopped" not in res and "stop_reason" not in res
-    assert (res["success"], res["failed"], res["skipped"]) == (2, 1, 1)
+    assert (res["success"], res["failed"], res["skipped"]) == (2, 2, 0)  # 送らなかった行も失敗に数える
     # failed は今までどおり error も含む。unknown（書けたか分からない）と failed_only（本当の失敗）を別に返す
     assert (res["unknown"], res["failed_only"]) == (1, 0)
 
@@ -595,6 +595,8 @@ def test_two_unknown_rows_in_one_run_stop_everything(tmp_path):
         ("error", "register_failed"), ("error", "register_failed"), ("skipped", "not_attempted_page_broken")]
     assert not rpa.calls and res["stopped"] and res["stop_reason"] == "write_unverified"
     assert len(sent(kpk, REGIS)) == 2
+    # 送らなかった行は、実行中の数でも返りでも失敗に数える（らく助の終わった後の数とそろえる）
+    assert (res["failed"], res["skipped"], res["unknown"], res["failed_only"]) == (3, 0, 2, 1)
 
 
 def test_stop_request_leaves_rest_out_and_skips_rpa(tmp_path, monkeypatch):
