@@ -8,6 +8,7 @@ import io
 import json
 import sys
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 import pytest
 
@@ -18,7 +19,9 @@ import tools.attended_case as ac  # noqa: E402
 from tests.test_http_probe import FakeKaipoke  # noqa: E402
 from tests.test_kaipoke_actual import FakeConn, FakeSession, page_html  # noqa: E402
 from tests.test_kaipoke_apply import (  # noqa: E402
-    EDIT, REGIS, SEARCH, TWO_BEFORE, VALIDATE, edit_routes, ej, ej2, paths, plan_row, two_routes)
+    CHK, DELL, EDIT, ENTRY, REGIS, REL, REL_MULTI, SEARCH, TWO_BEFORE, VALIDATE, add_routes, edit_routes, ej, ej2,
+    paths, plan_row, sent, two_routes)
+from tests.test_kaipoke_apply_remaining import new_two_json  # noqa: E402
 
 HEADER = ["職員名１", "職種１", "職員名２", "職種２", "同行２", "職員名３", "職種３", "同行３", "事業所名", "日付", "曜日",
           "利用者", "業務種別", "サービス内容", "開始時間", "終了時間", "提供時間（分）", "備考"]
@@ -57,7 +60,8 @@ def single_row_popup():
 def run_main(tmp_path, kpk, argv, csvs, status=None):
     buf = io.StringIO()
     queue = list(csvs)
-    code = ac.main(argv + ["--work", str(tmp_path / "w"), "--prod-config", str(tmp_path / "engine.json")],
+    code = ac.main(argv + ["--work", str(tmp_path / "w"), "--state-dir", str(tmp_path / "state"),
+                           "--prod-config", str(tmp_path / "engine.json")],
                    out=ac.Out(buf), session_factory=lambda: FakeSession(FakeConn(kpk)),
                    fetch=lambda: status or IDLE, csv_fn=lambda sess, month, work: queue.pop(0))
     text = buf.getvalue()
@@ -83,7 +87,8 @@ def test_dry_run_only_never_writes_and_prints_route_and_body(tmp_path):
     code, steps, text = run_main(tmp_path, kpk, ARGS, [csv_bytes()])
     assert code == 0 and REGIS not in paths(kpk)
     assert kap.HTTP_OBSERVED == before and not any(before.values())  # プロセスの中で戻した・既定は False のまま
-    assert [s["step"] for s in steps] == ["start", "status", "target", "csv", "route", "dryrun", "note", "end"]
+    assert [s["step"] for s in steps] == ["start", "status", "target", "csv", "precheck", "route", "dryrun",
+                                          "note", "end"]
     r = step(steps, "route")[0]
     assert (r["kind"], r["flags"], r["repo_default_route"]) == ("apply_two_staff_change", ["apply_two_staff_change"],
                                                                  "rpa")
@@ -97,7 +102,7 @@ def test_dry_run_only_never_writes_and_prints_route_and_body(tmp_path):
     assert c["rows"] == 2 and len(c["target_rows"]) == 1 and c["target_rows"][0]["staff1"] == "staff:201"
     assert not any(n in text for n in NAMES) and "a" * 40 not in text
     assert step(steps, "end")[0]["config_unchanged"] is True and step(steps, "end")[0]["rpa_state_unchanged"] is True
-    assert not (tmp_path / "w" / "state" / "T-A.json").exists()
+    assert not (tmp_path / "state" / "T-A.json").exists()
 
 
 def test_write_sends_once_records_state_and_diff(tmp_path):
@@ -109,8 +114,13 @@ def test_write_sends_once_records_state_and_diff(tmp_path):
     diff = step(steps, "diff")[0]
     assert diff["same_sha256"] is False and diff["others_changed"] == 0
     assert diff["target_staff2_after"][0]["staff2"] == "staff:202" and diff["target_staff2_before"][0]["staff2"] == ""
-    assert len(step(steps, "status")) == 2  # 書く前にもう一度見る
-    assert (tmp_path / "w" / "state" / "T-A.json").exists()
+    assert [s["when"] for s in step(steps, "status")] == ["before", "before_write", "after_write"]
+    names = [s["step"] for s in steps]
+    assert names.index("write") < names.index("status", names.index("write")) < len(names) - 1
+    assert step(steps, "precheck")[0]["ok"] is True
+    assert w["write_body_check"]["blocked"] == [] and [x["what"] for x in w["write_body_check"]["sent"]] == [
+        "regisMonthlyShiftsFromPopup"]
+    assert (tmp_path / "state" / "T-A.json").exists()
     assert not any(n in text for n in NAMES)
     # 同じケースをもう一度書こうとすると止まる（何も送らない）
     kpk2 = FakeKaipoke(a_routes())
@@ -132,8 +142,8 @@ def test_revert_removes_staff2_and_confirms_pre_test_hash(tmp_path):
     (v,) = [q for q in step(steps, "write")[0]["requests"] if q["what"] == "regisMonthlyShiftsFromPopup"]
     assert (v["values"]["chargeStaff2Id1"], v["values"]["chargeStaff2JobDivision1"]) == ("-999", "-999")
     assert step(steps, "revert_check")[0]["restored"] is True
-    assert (tmp_path / "w" / "state" / "T-A.reverted.json").exists()
-    assert not (tmp_path / "w" / "state" / "T-A.json").exists()
+    assert (tmp_path / "state" / "T-A.reverted.json").exists()
+    assert not (tmp_path / "state" / "T-A.json").exists()
     assert not any(n in text for n in NAMES)
 
 
@@ -152,7 +162,7 @@ def test_dry_run_failure_blocks_write(tmp_path):
     kpk = FakeKaipoke(r)
     code, steps, _ = run_main(tmp_path, kpk, ARGS + ["--write"], [csv_bytes()])
     assert code == 2 and step(steps, "abort")[0]["reason"] == "dry_run_not_success" and REGIS not in paths(kpk)
-    assert not (tmp_path / "w" / "state" / "T-A.json").exists()
+    assert not (tmp_path / "state" / "T-A.json").exists()
 
 
 KW = dict(user="青栁あい", staff1="熊澤妙子", staff2="高岡真由美", day=5, start="09:00", end="09:35",
@@ -210,10 +220,256 @@ def b_routes():
 def test_compare_to_reverted_case_uses_its_pre_test_csv(tmp_path):
     """T-B を前向きに流すとき、戻し済みの T-A の試しの前（最初の CSV）とも比べられる"""
     run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
-    state = tmp_path / "w" / "state"
+    state = tmp_path / "state"
     (state / "T-A.json").replace(state / "T-A.reverted.json")
     kpk = FakeKaipoke(b_routes())
     code, steps, _ = run_main(tmp_path, kpk, ARGS + ["--case", "T-B", "--write", "--compare-to", "T-A"],
                               [csv_bytes(staff2="高岡 真由美"), csv_bytes()])
     assert code == 0 and paths(kpk).count(REGIS) == 1 and (state / "T-B.json").exists()
     assert step(steps, "compare")[0]["same_sha256"] is True
+
+
+# -----------------------------------------------------------------------------
+# T-C・T-D・T-E を main で（前向き・戻し）。一覧は書き込みのたびに次へ進み、窓は明細の番号で返す
+# -----------------------------------------------------------------------------
+
+NAME = {"201": "熊澤 妙子", "202": "高岡 真由美"}
+SERVICE = {"psy-sei": "精神基本療養費Ⅰ・正看", "psy-jun": "精神基本療養費Ⅰ・准看", "gen-jun": "基本療養費Ⅰ・准看"}
+
+
+def csv_of(*target, other_day=6):
+    """対象の方の行 (日, 開始, 終了, 区分の略, 職員1, 職員2) と、ほかの方の 1 行"""
+    def row(user, s1, s2, day, start, end, service):
+        return [s1, "看護師", s2, "准看護師" if s2 else "", "", "", "", "", "事業所", f"2026/12/{day:02d}", "土", user,
+                "医療保険", service, start, end, "35", ""]
+    rows = [HEADER] + [row("青栁 あい", NAME[s1], NAME.get(s2, ""), d, st, en, SERVICE[sv])
+                       for d, st, en, sv, s1, s2 in target]
+    rows.append(row("山田 太郎", "宇田川 優莉", "", other_day, "09:00", "09:35", "精神基本療養費Ⅰ・正看"))
+    return "\r\n".join(",".join(f'"{v}"' for v in r) for r in rows).encode("cp932") + b"\r\n"
+
+
+def flow(routes, lists, edits):
+    """一覧（SEARCH）は lists の今の 1 枚。登録・削除を送るたびに次の 1 枚へ進み、それを返す。
+    窓（doEditPopup）は送った idMonthlyDetails で edits から返す"""
+    st = {"i": 0}
+
+    def advance(data):
+        st["i"] += 1
+        return lists[st["i"]]
+
+    def edit(data):
+        return edits[dict(parse_qsl(data or "", keep_blank_values=True))["idMonthlyDetails"]]
+    routes.update({ENTRY: lists[0], SEARCH: lambda d: lists[st["i"]], EDIT: edit, REGIS: advance, DELL: advance,
+                   REL: REL_MULTI, CHK: {"result": False, "msg": []}})
+    return FakeKaipoke(routes)
+
+
+def case_args(case, day, start, end, s1, s2, service, *extra):
+    return ["--case", case, "--user-id", "1001", "--month", "2026-12", "--day", str(day), "--start", start,
+            "--end", end, "--staff1", s1, "--staff2", s2, "--service", service, *extra]
+
+
+C_ARGS = case_args("T-C", 6, "10:00", "10:30", "202", "201", "gen-jun", "--ref-day", "5", "--ref-start", "09:00",
+                   "--ref-end", "09:35")
+C_BEFORE = [(5, "09:00", "09:35", "psy-sei", "201", "")]
+C_AFTER = C_BEFORE + [(6, "10:00", "10:30", "gen-jun", "202", "201")]
+ONE = page_html([plan_row("5001", 5, "09:00 ～ 09:35")])
+ONE_PLUS_TWO = page_html([plan_row("5001", 5, "09:00 ～ 09:35"),
+                          plan_row("5100", 6, "10:00 ～ 10:30", staff=("202", "201"))], token="c" * 40)
+
+
+def c_forward():
+    return flow(add_routes(), [ONE, ONE_PLUS_TWO], {"5001": ej(), "5100": new_two_json()})
+
+
+def test_t_c_add_two_person_row_then_revert_deletes_it(tmp_path):
+    kpk = c_forward()
+    code, steps, text = run_main(tmp_path, kpk, C_ARGS + ["--write"], [csv_of(*C_BEFORE), csv_of(*C_AFTER)])
+    assert code == 0 and paths(kpk).count(REGIS) == 1 and DELL not in paths(kpk)
+    assert step(steps, "precheck")[0]["ok"] is True
+    (body,) = sent(kpk, REGIS)
+    assert (body["listDayStr"], body["chargeStaff1Id1"], body["chargeStaff2Id1"]) == ("2026/12/06", "202", "201")
+    w = step(steps, "write")[0]
+    assert w["status"] == "success" and len(w["write_body_check"]["sent"]) == 1
+    assert (tmp_path / "state" / "T-C.json").exists() and not any(n in text for n in NAMES)
+
+    kpk2 = flow({}, [ONE_PLUS_TWO, ONE], {"5001": ej(), "5100": new_two_json()})
+    code, steps, text = run_main(tmp_path, kpk2, C_ARGS + ["--revert", "--write"],
+                                 [csv_of(*C_AFTER), csv_of(*C_BEFORE)])
+    assert code == 0 and paths(kpk2).count(DELL) == 1 and REGIS not in paths(kpk2)
+    assert step(steps, "precheck")[0]["ok"] is True
+    (dele,) = sent(kpk2, DELL)
+    assert (dele["idMonthlyDetails"], dele["chargeStaff2Id1"]) == ("5100", "201")
+    rc = step(steps, "revert_check")[0]
+    assert (rc["restored"], rc["rows_equal"], rc["concurrent_edit_suspected"]) == (True, True, False)
+    state = tmp_path / "state"
+    assert (state / "T-C.reverted.json").exists() and not (state / "T-C.json").exists()
+    assert not (state / "T-C.revert_sent.json").exists() and not any(n in text for n in NAMES)
+
+
+TWO_ON5 = page_html([plan_row("5001", 5, "09:00 ～ 09:35", staff=("201", "202"))])
+TWO_ON6 = page_html([plan_row("5003", 6, "09:00 ～ 09:35", staff=("201", "202"))], token="b" * 40)
+TWO_BACK5 = page_html([plan_row("5004", 5, "09:00 ～ 09:35", staff=("201", "202"))], token="c" * 40)
+D_ARGS = case_args("T-D", 5, "09:00", "09:35", "201", "202", "psy-sei", "--to-day", "6")
+D_ON5 = [(5, "09:00", "09:35", "psy-sei", "201", "202")]
+D_ON6 = [(6, "09:00", "09:35", "psy-sei", "201", "202")]
+
+
+def test_t_d_moves_by_one_edit_then_revert_moves_back(tmp_path):
+    kpk = flow(edit_routes(before=TWO_ON5, first=ej2()), [TWO_ON5, TWO_ON6], {"5001": ej2(), "5003": ej2(day="6")})
+    code, steps, text = run_main(tmp_path, kpk, D_ARGS + ["--write"], [csv_of(*D_ON5, other_day=7),
+                                                                       csv_of(*D_ON6, other_day=7)])
+    assert code == 0 and paths(kpk).count(REGIS) == 1 and DELL not in paths(kpk)
+    (body,) = sent(kpk, REGIS)
+    assert (body["listDayStr"], body["daySelected"], body["idMonthlyDetails"]) == ("2026/12/06", "5", "5001")
+    assert step(steps, "precheck")[0]["ok"] is True and not any(n in text for n in NAMES)
+
+    kpk2 = flow(edit_routes(before=TWO_ON6, first=ej2(day="6")), [TWO_ON6, TWO_BACK5],
+                {"5003": ej2(day="6"), "5004": ej2()})
+    code, steps, _ = run_main(tmp_path, kpk2, D_ARGS + ["--revert", "--write"],
+                              [csv_of(*D_ON6, other_day=7), csv_of(*D_ON5, other_day=7)])
+    assert code == 0 and paths(kpk2).count(REGIS) == 1
+    (body,) = sent(kpk2, REGIS)
+    assert (body["listDayStr"], body["daySelected"], body["idMonthlyDetails"]) == ("2026/12/05", "6", "5003")
+    pc = step(steps, "precheck")[0]
+    assert pc["ok"] is True and (pc["expect"]["source_day"], pc["expect"]["destination_day"]) == (6, 5)
+    assert step(steps, "revert_check")[0]["restored"] is True
+
+
+E_ARGS = case_args("T-E", 5, "09:00", "09:35", "201", "202", "psy-sei", "--to-service", "psy-jun")
+EMPTY = page_html([], token="d" * 40)
+NEW5 = page_html([plan_row("5200", 5, "09:00 ～ 09:35", staff=("201", "202"))], token="e" * 40)
+BACK5 = page_html([plan_row("5300", 5, "09:00 ～ 09:35", staff=("201", "202"))], token="f" * 40)
+E_SEI = [(5, "09:00", "09:35", "psy-sei", "201", "202")]
+E_JUN = [(5, "09:00", "09:35", "psy-jun", "201", "202")]
+
+
+def test_t_e_deletes_then_adds_with_new_grade_then_revert_restores(tmp_path):
+    kpk = flow(add_routes(), [TWO_ON5, EMPTY, NEW5],
+               {"5001": ej2(est=("02", "01", "01")), "5200": ej2(accompany=False, est=("02", "01", "03"))})
+    code, steps, text = run_main(tmp_path, kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_JUN)])
+    assert code == 0, step(steps, "write")
+    p = paths(kpk)
+    assert p.count(DELL) == 1 and p.count(REGIS) == 1 and p.index(DELL) < p.index(REGIS)
+    w = step(steps, "write")[0]
+    assert [x["what"] for x in w["write_body_check"]["sent"]] == ["dellMonthlyShiftsFromPopup",
+                                                                 "regisMonthlyShiftsFromPopup"]
+    assert sent(kpk, REGIS)[0]["inPopupEstimate3"] == "03" and not any(n in text for n in NAMES)
+
+    kpk2 = flow(add_routes(), [NEW5, EMPTY, BACK5],
+                {"5200": ej2(accompany=False, est=("02", "01", "03")),
+                 "5300": ej2(accompany=False, est=("02", "01", "01"))})
+    code, steps, _ = run_main(tmp_path, kpk2, E_ARGS + ["--revert", "--write"], [csv_of(*E_JUN), csv_of(*E_SEI)])
+    assert code == 0 and sent(kpk2, REGIS)[0]["inPopupEstimate3"] == "01"
+    assert step(steps, "precheck")[0]["expect"]["service"] == "精神基本療養費Ⅰ・准看"
+    assert step(steps, "revert_check")[0]["restored"] is True
+
+
+# -----------------------------------------------------------------------------
+# 守り（HIGH-1・HIGH-2・M-4・M-5・L-6）
+# -----------------------------------------------------------------------------
+
+def test_write_body_differs_from_dry_run_is_not_sent(tmp_path):
+    """書く run の窓の値が dry_run と違う（区分 3）→ 登録を送らずに止め、state も残さない"""
+    r = a_routes()
+    other = single_row_popup()
+    other["result"]["estimationDtoList"][2]["estimationSelected"] = "01"
+    r[EDIT] = [single_row_popup(), single_row_popup(), other, ej2(accompany=False)]
+    kpk = FakeKaipoke(r)
+    code, steps, _ = run_main(tmp_path, kpk, ARGS + ["--write"], [csv_bytes()])
+    assert code == 2 and REGIS not in paths(kpk)
+    ab = step(steps, "abort")[0]
+    assert ab["reason"] == "write_body_mismatch"
+    (b,) = ab["blocked"]
+    assert (b["what"], b["problem"]) == ("regisMonthlyShiftsFromPopup", "body_differs")
+    assert b["fields"] == ["inPopupEstimate3"] and b["values"]["inPopupEstimate3"] == ["03", "01"]
+    assert not (tmp_path / "state" / "T-A.json").exists() and not step(steps, "csv", when="after")
+
+
+def test_write_without_dry_run_step_is_refused():
+    ac.RecordingTransport.expected, ac.RecordingTransport.writes, ac.RecordingTransport.mismatch = [], [], []
+    with pytest.raises(ac.WriteBodyMismatch):
+        ac.RecordingTransport._compare("dellMonthlyShiftsFromPopup", [("a", "1")])
+    ac.RecordingTransport.expected = [("validateMonthlyService", [("a", "1")])]
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        ac.RecordingTransport._compare("dellMonthlyShiftsFromPopup", [("a", "1")])
+    assert e.value.info["problem"] == "step_differs"
+    ac.RecordingTransport._compare("regisMonthlyShiftsFromPopup", [("a", "1")])
+    assert ac.RecordingTransport.writes[0]["matched"] is True
+
+
+@pytest.mark.parametrize("argv, csv, problem", [
+    (ARGS, csv_bytes(staff2="高岡 真由美"), "staff2"),                       # T-A：もう 2 人目がいる
+    (ARGS[:-1] + ["psy-jun"], csv_bytes(), "service"),                      # 区分が違う
+    (ARGS, csv_of((5, "10:00", "10:35", "psy-sei", "201", "")), "source_rows:0"),  # CSV に元の行が無い
+    (ARGS[:13] + ["203"] + ARGS[14:], csv_bytes(), "staff1"),                # 職員１が違う（203 は窓の候補にいる）
+])
+def test_precheck_mismatch_aborts_before_any_write(tmp_path, argv, csv, problem):
+    kpk = FakeKaipoke(a_routes())
+    code, steps, _ = run_main(tmp_path, kpk, argv + ["--write"], [csv])
+    ab = step(steps, "abort")[0]
+    assert code == 2 and ab["reason"] == "precheck_failed" and problem in ab["problems"]
+    assert REGIS not in paths(kpk) and VALIDATE not in paths(kpk)
+    assert not (tmp_path / "state" / "T-A.json").exists()
+
+
+def test_precheck_t_d_destination_has_row_aborts(tmp_path):
+    kpk = flow(edit_routes(before=TWO_ON5, first=ej2()), [TWO_ON5, TWO_ON6], {"5001": ej2(), "5003": ej2(day="6")})
+    code, steps, _ = run_main(tmp_path, kpk, D_ARGS + ["--write"], [csv_of(*D_ON5, *D_ON6, other_day=7)])
+    ab = step(steps, "abort")[0]
+    assert code == 2 and ab["reason"] == "precheck_failed" and ab["problems"] == ["destination_has_row"]
+    assert REGIS not in paths(kpk)
+
+
+def test_precheck_without_write_only_reports(tmp_path):
+    code, steps, _ = run_main(tmp_path, FakeKaipoke(a_routes()), ARGS, [csv_bytes(staff2="高岡 真由美")])
+    assert code == 0 and step(steps, "precheck")[0]["problems"] == ["staff2"]
+
+
+def revert_a(tmp_path, post_csv, extra=(), status=None):
+    kpk = FakeKaipoke(b_routes())
+    return kpk, run_main(tmp_path, kpk, ARGS + ["--revert", "--write", *extra],
+                         [csv_bytes(staff2="高岡 真由美"), post_csv], status=status)
+
+
+def test_revert_not_restored_keeps_state_and_second_revert_needs_retry(tmp_path):
+    run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
+    state = tmp_path / "state"
+    # 対象の方の行は戻ったが、ほかの方の行が変わった（試しの間にだれかが書いた疑い）
+    moved = csv_bytes().replace("2026/12/06".encode("cp932"), "2026/12/07".encode("cp932"))
+    ran = dict(IDLE, job={"state": "idle", "id": "job-9", "started_at": "2026-12-06T10:00:00"})
+    kpk, (code, steps, _) = revert_a(tmp_path, moved, status=ran)
+    assert code == 3 and paths(kpk).count(REGIS) == 1
+    rc = step(steps, "revert_check")[0]
+    assert (rc["restored"], rc["target_restored"], rc["rows_equal"]) == (False, True, False)
+    assert rc["concurrent_edit_suspected"] is True and rc["others_changed"] == 2 and "diff" in rc
+    assert rc["rpa_ran_during_test"] is True
+    assert (state / "T-A.json").exists() and (state / "T-A.revert_sent.json").exists()
+    # 2 回目の戻しは --retry-revert が無ければ何も送らない
+    kpk2, (code, steps, _) = revert_a(tmp_path, csv_bytes())
+    assert code == 2 and step(steps, "abort")[0]["reason"] == "revert_already_sent" and kpk2.calls == []
+    kpk3, (code, steps, _) = revert_a(tmp_path, csv_bytes(), extra=("--retry-revert",))
+    assert code == 0 and paths(kpk3).count(REGIS) == 1
+    rc = step(steps, "revert_check")[0]
+    assert rc["restored"] is True and rc["rpa_ran_during_test"] is False
+    assert not (state / "T-A.revert_sent.json").exists() and (state / "T-A.reverted.json").exists()
+
+
+def test_restored_by_rows_even_when_csv_order_differs(tmp_path):
+    run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write"], [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
+    lines = csv_bytes().split(b"\r\n")
+    swapped = b"\r\n".join([lines[0], lines[2], lines[1]] + lines[3:])
+    _, (code, steps, _) = revert_a(tmp_path, swapped)
+    rc = step(steps, "revert_check")[0]
+    assert code == 0 and (rc["restored"], rc["same_sha256"], rc["rows_equal"]) == (True, False, True)
+
+
+def test_compare_to_missing_case_is_reported(tmp_path):
+    code, steps, _ = run_main(tmp_path, FakeKaipoke(a_routes()), ARGS + ["--write", "--compare-to", "T-B"],
+                              [csv_bytes(), csv_bytes(staff2="高岡 真由美")])
+    assert code == 0 and step(steps, "compare")[0] == {"step": "compare", "to": "T-B", "missing": True}
+
+
+def test_state_dir_is_outside_work_dir_by_default():
+    a = ac.parse_args(ARGS)
+    assert a.state_dir == "/tmp/attended_state" and not a.state_dir.startswith(str(ac.ROOT).replace("\\", "/"))

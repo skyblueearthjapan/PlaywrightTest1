@@ -14,19 +14,28 @@
 
     docker exec -w /tmp/attended kaipoke-api python tools/attended_case.py --case T-A \\
         --user-id 11801866 --day 28 --start 09:30 --end 10:05 --staff1 4592005 --staff2 4465191 \\
-        --service psy-jun [--write] [--revert] [--compare-to T-A]
+        --service psy-jun [--write] [--revert] [--retry-revert] [--compare-to T-A] [--state-dir /tmp/attended_state]
+
+状態（state）の置き場は置き方の /tmp/attended の外（既定 /tmp/attended_state・--state-dir で替える）。置き直し
+（rm -rf /tmp/attended）で消えないように。前向きに書いたら、その都度 docker cp で VPS の上へ写しておく（§9）
 
 1 回の起動でする段（どれも 1 行の JSON を出す。患者様・職員のお名前は出さない＝内部 ID か伏せた印）
   1 status   RPA の口 /api/status が空いているか（current_task・job・接続の busy）。空いていなければ止める
   2 csv      事業所全体の月の予定の CSV を直接の取得で取り、sha256・行数・対象の方の行（伏せた形）を出す
+  2b precheck 試しの前の CSV の対象の方の行が、思っている形か（元の行がちょうど 1 行・区分・職員１・職員２、
+             足す先・移す先に同じ時刻の行が無い）。--write のときは違えば止める
   3 dryrun   本番と同じ部品（plan_routes → run_apply_mixed → apply_one → edit_op/add_op/move/delete_op）で
              dry_run。振り分け（route の種類と要る旗、旗を本番の値・リポジトリの既定で見たときの行き先）と、
              送る本文の欄の名前（validate・削除の確認まで）を出す
   4 write    --write のときだけ。HTTP_OBSERVED のそのケースだけをこのプロセスの中で True にして送る
-             （リポジトリの既定も本番の config/engine.json も変えない）。旗もこのプロセスの中だけで http
+             （リポジトリの既定も本番の config/engine.json も変えない）。旗もこのプロセスの中だけで http。
+             書き込みの本文は、送る前に dry_run の同じ段の本文（validate・削除の確認）と tokenValue のほかを
+             全部比べ、違えば送らずに止める。書いた直後に /api/status をもう一度出す
   5 diff     書いた後に CSV を取り直し、行のハッシュの集合の差・対象の方の行・職員２/職種２/同行２ を出す
   6 revert   --revert は逆の操作（T-A↔T-B・T-C は消す・T-D は日を戻す・T-E は区分を戻す）。--write と組むと
-             送り、CSV のハッシュが試しの前（state/<ケース>.json）と同じかを出す（restored）
+             送り、CSV の行（数つきの集合）が試しの前（state/<ケース>.json）と同じかを出す（restored）。
+             試しの間に RPA が動いたか（job の id・started_at）、ほかの方の行だけが変わったか
+             （concurrent_edit_suspected）も出す
   7 end      RPA の状態・本番の config/engine.json が試しの前と同じか
 
 守り
@@ -35,6 +44,7 @@
   - RPA は呼ばない（振り分けが RPA に回る形なら、書く前に止める。窓を開いてから RPA へ回す形が出たら、
     RPA の代わりの作り物が skipped を返すだけ）
   - 同じケースの前向きの書き込みは 1 回だけ（state/<ケース>.json があれば止める。戻すと .reverted に替わる）
+  - 戻しの書き込みも 1 回だけ（送る前に state/<ケース>.revert_sent.json を書く。もう一度は --retry-revert）
   - 箱の中でログインすると、PO の Chrome のカイポケのセッションが切れることがある（同じアカウントのため）
   - 本番の接続（api_server の中）とは別のログイン。本番の接続は次の仕事でログインし直す
 """
@@ -68,6 +78,7 @@ from lib.kaipoke_session import export_csv_op, load_engine_config  # noqa: E402
 
 RPA_STATUS_URL = "http://127.0.0.1:5000/api/status"
 PROD_CONFIG = Path("/app/config/engine.json")
+STATE_DIR = "/tmp/attended_state"  # 置き方の /tmp/attended の外（置き直しで消さない）
 MEDICAL = "医療保険"
 
 SERVICES = {"psy-jun": "精神基本療養費Ⅰ・准看", "psy-sei": "精神基本療養費Ⅰ・正看",
@@ -166,6 +177,14 @@ def check_idle(out, fetch, label):
     return v
 
 
+def _job_mark(view):
+    """status_view の job の見分け（id・job_id・started_at）。読めなければ None"""
+    if not isinstance(view, dict) or not isinstance(view.get("job"), dict):
+        return None
+    j = view["job"]
+    return [j.get("id"), j.get("job_id"), j.get("started_at")]
+
+
 def file_sha(path: Path):
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -251,6 +270,61 @@ def diff_snaps(pre: dict, post: dict) -> dict:
             "target_before": pre["target_rows"], "target_after": post["target_rows"],
             "target_staff2_before": [{k: r[k] for k in pick} for r in pre["target_rows"]],
             "target_staff2_after": [{k: r[k] for k in pick} for r in post["target_rows"]]}
+
+
+def restore_view(base: dict, post: dict) -> tuple:
+    """試しの前（base）と今（post）を行の集合（数つき）で比べる。sha256 は並びが変わるだけでも違うので、
+    戻ったかは rows_equal で見る。対象の方の行は戻ったのに、ほかの方の行が変わっていれば、試しの間に
+    だれかが書いた疑い（concurrent_edit_suspected）"""
+    d = diff_snaps(base, post)
+    rows_equal = collections.Counter(base["row_hashes"]) == collections.Counter(post["row_hashes"])
+    target_restored = not any(r["user"] == "target" for r in d["removed"] + d["added"])
+    return {"same_sha256": d["same_sha256"], "rows_equal": rows_equal, "target_restored": target_restored,
+            "others_changed": d["others_changed"],
+            "concurrent_edit_suspected": target_restored and not rows_equal}, d
+
+
+def precheck(a, pre: dict) -> dict:
+    """書く前に、試しの前の CSV の対象の方の行が思っている形かを見る（HIGH-2）。
+    元の行（日・開始・終了）がちょうど 1 行、区分が元の区分、職員１が --staff1、職員２は足す形（T-A・T-B の戻し）
+    なら空・ほかは --staff2。T-C の足す・T-D は、足す先・移す先の日に同じ時刻の行が無いこと"""
+    y, m = a.month.split("-")
+    start, end = kap._hhmm(a.start), kap._hhmm(a.end)
+
+    def at(day):
+        want = f"{y}/{m}/{int(day):02d}"
+        return [r for r in pre["target_rows"]
+                if (r["date"], kap._hhmm(r["start"]), kap._hhmm(r["end"])) == (want, start, end)]
+
+    problems = []
+    src_day = a.to_day if (a.case == "T-D" and a.revert) else a.day
+    dest_day = None
+    if a.case == "T-C" and not a.revert:
+        src_day, dest_day = None, a.day
+    elif a.case == "T-D":
+        dest_day = a.day if a.revert else a.to_day
+    expect = {"source_day": src_day, "destination_day": dest_day, "start": start, "end": end}
+    if src_day is not None:
+        service = a.to_service if (a.case == "T-E" and a.revert) else a.service
+        adds_staff2 = (a.case, a.revert) in (("T-A", False), ("T-B", True))
+        staff2 = "" if adds_staff2 else f"staff:{a.staff2}"
+        expect.update(service=service, staff1=f"staff:{a.staff1}", staff2=staff2)
+        rows = at(src_day)
+        if not service:
+            problems.append("service_not_given")
+        if len(rows) != 1:
+            problems.append(f"source_rows:{len(rows)}")
+        else:
+            r = rows[0]
+            if r["service"] != service:
+                problems.append("service")
+            if r["staff1"] != f"staff:{a.staff1}":
+                problems.append("staff1")
+            if (r["staff2"] != staff2) if staff2 else (r["staff2"] not in ("", "-")):
+                problems.append("staff2")
+    if dest_day is not None and at(dest_day):
+        problems.append("destination_has_row")
+    return {"ok": not problems, "problems": problems, "expect": expect}
 
 
 def take_csv(sess, month: str, work: Path) -> bytes:
@@ -365,11 +439,55 @@ def routing(c, keys, prod_engines: dict) -> dict:
             "psychiatric_30min_division": kap.PSYCHIATRIC_30MIN_DIVISION}
 
 
+# 書き込み → その本文を前もって確かめる段（本文は同じものを送る：edit_op・add_op・move_edit_op・delete_op）
+_CHECK_FOR = {"regisMonthlyShiftsFromPopup": "validateMonthlyService",
+              "dellMonthlyShiftsFromPopup": "checkDeleteMonthlyShiftsFromPopup"}
+
+
+class WriteBodyMismatch(kap._Fail):
+    """書き込みの本文が dry_run の同じ段の本文と違う（送っていない）"""
+
+    def __init__(self, info):
+        super().__init__("write_body_mismatch", info["problem"])
+        self.info = info
+
+
 class RecordingTransport(kap.ApplyTransport):
-    """送る本文の欄の名前と、内部 ID などの値だけを残す（token・お名前・自由な文は残さない）"""
+    """送る本文の欄の名前と、内部 ID などの値だけを残す（token・お名前・自由な文は残さない）。
+    dry_run（expected が None）では、書く前の確かめの段（_CHECK_FOR の値）の本文を checks に残す（表示しない）。
+    書く run では、k 番目の書き込みの本文を dry_run の k 番目の確かめの本文と tokenValue のほかを全部比べ、
+    違えば送らずに WriteBodyMismatch を上げる（_guard が fail にする。送っていないので流し直しもしない）"""
     sink: list = []
+    checks: list = []         # dry_run：[(what, 本文 tokenValue なし)]
+    expected: list | None = None  # 書く run：dry_run の checks
+    writes: list = []         # 書く run：比べて送った（送りかけた）書き込み
+    mismatch: list = []       # 書く run：比べて止めた書き込み
+
+    @staticmethod
+    def _compare(what, body):
+        exp = RecordingTransport.expected
+        i = len(RecordingTransport.writes)
+        rec = {"index": i, "what": what}
+        if exp is None or i >= len(exp):
+            rec["problem"] = "no_dry_run_step"
+        elif exp[i][0] != _CHECK_FOR.get(what):
+            rec.update(problem="step_differs", dry_run_what=exp[i][0])
+        elif exp[i][1] != body:
+            a, b = dict(exp[i][1]), dict(body)
+            fields = sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+            rec.update(problem="body_differs", fields=fields or ["<order_or_duplicates>"],
+                       values={k: [a.get(k), b.get(k)] for k in fields if _SHOW.match(k)})
+        if "problem" in rec:
+            RecordingTransport.mismatch.append(rec)
+            raise WriteBodyMismatch(rec)
+        RecordingTransport.writes.append({**rec, "matched": True})
 
     def request(self, method, url, *, pairs=None, kind="ajax", write=False, what=""):
+        body = [(k, v) for k, v in (pairs or []) if k != "tokenValue"]
+        if what in _CHECK_FOR.values() and RecordingTransport.expected is None:
+            RecordingTransport.checks.append((what, body))
+        if write:
+            RecordingTransport._compare(what, body)  # 送る前（違えば上げる）
         rec = None
         if what in _WATCH:
             pairs = list(pairs or [])
@@ -399,10 +517,17 @@ def _no_rpa(**kw):
                          "reason": "attended_case_does_not_call_rpa"} for c in cs]}
 
 
-def run_case(sess, month: str, c, keys, *, dry_run: bool, work: Path, log=None) -> dict:
+def run_case(sess, month: str, c, keys, *, dry_run: bool, work: Path, log=None, expected=None) -> dict:
     """本番の /api/apply と同じ道（plan_routes → run_apply_mixed）で 1 行を流す。旗と HTTP_OBSERVED は
-    このプロセスの中だけで入れる。RPA には回さない（回る形なら止める）"""
+    このプロセスの中だけで入れる。RPA には回さない（回る形なら止める）。
+    dry_run なら確かめの段の本文を RecordingTransport.checks に残す。書く run は expected（dry_run の checks）と
+    書き込みの本文を比べる（違えば送らない）"""
     logs = []
+    if dry_run:
+        RecordingTransport.checks, RecordingTransport.expected = [], None
+    else:
+        RecordingTransport.expected = list(expected or [])
+    RecordingTransport.writes, RecordingTransport.mismatch = [], []
     with forced_observed(keys):
         r = kap.route(c)
         if not r:
@@ -427,7 +552,9 @@ def run_case(sess, month: str, c, keys, *, dry_run: bool, work: Path, log=None) 
     return {"dry_run": dry_run, "status": details[0]["status"] if len(details) == 1 else None,
             "details": details, "counts": {k: res.get(k) for k in ("success", "failed", "skipped", "unknown")},
             "stopped": res.get("stopped", False), "stop_reason": res.get("stop_reason"),
-            "engine": res.get("engine"), "requests": RecordingTransport.sink, "log": logs}
+            "engine": res.get("engine"), "requests": RecordingTransport.sink, "log": logs,
+            **({} if dry_run else {"write_body_check": {"sent": list(RecordingTransport.writes),
+                                                        "blocked": list(RecordingTransport.mismatch)}})}
 
 
 # =============================================================================
@@ -452,8 +579,11 @@ def parse_args(argv=None):
     p.add_argument("--ref-end")
     p.add_argument("--write", action="store_true", help="実際に書く（無ければ dry_run だけ）")
     p.add_argument("--revert", action="store_true", help="逆の操作（state/<ケース>.json の試しの前と比べる）")
+    p.add_argument("--retry-revert", action="store_true",
+                   help="戻しの書き込みをもう一度送る（<ケース>.revert_sent.json があるとき。前の戻しを確かめてから）")
     p.add_argument("--compare-to", choices=sorted(CASES), help="書いた後の CSV を、このケースの試しの前とも比べる")
     p.add_argument("--work", default=str(ROOT / "attended_out"))
+    p.add_argument("--state-dir", default=STATE_DIR, help="試しの前の CSV・塩・印の置き場（置き方の外）")
     p.add_argument("--prod-config", default=str(PROD_CONFIG))
     a = p.parse_args(argv)
     a.service = SERVICES.get(a.service, a.service)
@@ -473,13 +603,19 @@ def _ref(a):
 def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, now=None) -> int:
     a = parse_args(argv)
     out = out or Out()
+    if fetch is None or session_factory is None:
+        # /api/status の token（KAIPOKE_API_TOKEN）もログイン情報も /app/.env にある。最初の status の前に読む
+        from dotenv import load_dotenv
+        load_dotenv("/app/.env")  # 値は表示しない
     fetch = fetch or fetch_status
     csv_fn = csv_fn or take_csv
     work = Path(a.work)
-    state_dir = work / "state"
-    work.mkdir(parents=True, exist_ok=True)
-    os.chmod(work, 0o700)
+    state_dir = Path(a.state_dir)
+    for d in (work, state_dir):
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
     state_file = state_dir / f"{a.case}.json"
+    revert_mark = state_dir / f"{a.case}.revert_sent.json"
     fwd_keys, rev_keys, fwd_label, rev_label = CASES[a.case]
     keys = rev_keys if a.revert else fwd_keys
     ym = a.month.replace("-", "")
@@ -499,9 +635,10 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
             raise Abort("no_state_for_revert", note=f"{state_file.name} がありません（前向きの書き込みが無い）")
         if a.write and not a.revert and state_file.exists():
             raise Abort("already_written", note=f"{state_file.name} があります。先に --revert で戻す")
+        if a.write and a.revert and revert_mark.exists() and not a.retry_revert:
+            raise Abort("revert_already_sent", note=f"{revert_mark.name} があります。CSV で今の形を確かめてから "
+                                                    "--retry-revert")
         if session_factory is None:
-            from dotenv import load_dotenv
-            load_dotenv("/app/.env")  # 値は表示しない
             from lib.kaipoke_session import KaipokeSession
             session_factory = lambda: KaipokeSession(night_close=False, log=lambda *_: None)  # noqa: E731
         sess = session_factory()
@@ -518,6 +655,9 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
         staff_by_norm = {_norm(n): sid for sid, n in names["staff"].items()}
         pre = snapshot(csv_fn(sess, a.month, work), names["user"], staff_by_norm, salt)
         out.emit("csv", when="before", **snap_view(pre))
+        pc = out.emit("precheck", **precheck(a, pre))
+        if a.write and not pc["ok"]:
+            raise Abort("precheck_failed", problems=pc["problems"])
 
         c = build_correction(a.case, a.revert, user=names["user"], staff1=names["staff"][a.staff1],
                              staff2=names["staff"][a.staff2], day=a.day, start=a.start, end=a.end,
@@ -526,6 +666,7 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
         out.emit("route", action=c.action, grade_change=c.grade_change, date_from=c.date_from, date_to=c.date_to,
                  **routing(c, keys, prod_engines))
         dry = run_case(sess, a.month, c, keys, dry_run=True, work=work)
+        dry_checks = list(RecordingTransport.checks)  # 書き込みの本文と比べる（表示しない）
         out.emit("dryrun", **dry)
         if dry["status"] != "success":
             raise Abort("dry_run_not_success")
@@ -536,23 +677,50 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
             if not a.revert:
                 state_file.write_text(json.dumps({"case": a.case, "month": a.month, "user_id": a.user_id,
                                                   "created_at": (now or _dt.datetime.now)().isoformat(),
-                                                  "pre": pre}, ensure_ascii=False), encoding="utf-8")
+                                                  "status_before": st0, "pre": pre}, ensure_ascii=False),
+                                      encoding="utf-8")
                 os.chmod(state_file, 0o600)
-            res = run_case(sess, a.month, c, keys, dry_run=False, work=work)
+            else:
+                # 戻しは 1 回だけ（送る前に印を書く。2 回目は --retry-revert）
+                n = json.loads(revert_mark.read_text(encoding="utf-8")).get("attempt", 0) if revert_mark.exists() else 0
+                revert_mark.write_text(json.dumps({"case": a.case, "attempt": n + 1,
+                                                   "sent_at": (now or _dt.datetime.now)().isoformat()}),
+                                       encoding="utf-8")
+                os.chmod(revert_mark, 0o600)
+            res = run_case(sess, a.month, c, keys, dry_run=False, work=work, expected=dry_checks)
             out.emit("write", **res)
+            sent = res["write_body_check"]["sent"]
+            if not sent:
+                # 何も送っていない（本文の違いで止めた・送る前に失敗した）。戻すものは無いので、印を外す
+                with contextlib.suppress(OSError):
+                    (revert_mark if a.revert else state_file).unlink()
+                if res["write_body_check"]["blocked"]:
+                    raise Abort("write_body_mismatch", blocked=res["write_body_check"]["blocked"])
+            try:  # 書いた直後の RPA の状態（CSV を取る前）
+                st_w = status_view(fetch())
+            except Exception as e:  # noqa: BLE001
+                st_w = {"busy": "rpa_status_unreachable", "error": type(e).__name__}
+            out.emit("status", when="after_write", **st_w)
             post = snapshot(csv_fn(sess, a.month, work), names["user"], staff_by_norm, salt)
             out.emit("csv", when="after", **snap_view(post))
             out.emit("diff", against="this_run_before", **diff_snaps(pre, post))
             out.emit("target", when="after", rows=lookup(job, ym, a.user_id, None, (), days)["rows"])
-            if res["status"] != "success":
+            if res["status"] != "success" or res["write_body_check"]["blocked"]:
                 code = 3
             if a.revert:
-                base = json.loads(state_file.read_text(encoding="utf-8"))["pre"]
-                restored = base["sha256"] == post["sha256"]
-                out.emit("revert_check", restored=restored, pre_test_sha256=base["sha256"],
-                         now_sha256=post["sha256"], **({} if restored else {"diff": diff_snaps(base, post)}))
+                saved = json.loads(state_file.read_text(encoding="utf-8"))
+                base = saved["pre"]
+                view, d = restore_view(base, post)
+                restored = view["rows_equal"]
+                before_job, now_job = _job_mark(saved.get("status_before")), _job_mark(st_w)
+                out.emit("revert_check", restored=restored, **view, pre_test_sha256=base["sha256"],
+                         now_sha256=post["sha256"],
+                         rpa_ran_during_test=None if before_job is None or now_job is None else before_job != now_job,
+                         **({} if restored else {"diff": d}))
                 if restored:
                     state_file.replace(state_file.with_name(f"{a.case}.reverted.json"))
+                    with contextlib.suppress(OSError):
+                        revert_mark.unlink()
                 else:
                     code = 3
             if a.compare_to:
@@ -561,8 +729,8 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
                     other = state_dir / f"{a.compare_to}.reverted.json"
                 if other.exists():
                     base = json.loads(other.read_text(encoding="utf-8"))["pre"]
-                    out.emit("compare", to=a.compare_to, same_sha256=base["sha256"] == post["sha256"],
-                             **({} if base["sha256"] == post["sha256"] else {"diff": diff_snaps(base, post)}))
+                    view, d = restore_view(base, post)
+                    out.emit("compare", to=a.compare_to, **view, **({} if view["rows_equal"] else {"diff": d}))
                 else:
                     out.emit("compare", to=a.compare_to, missing=True)
     except Abort as e:
