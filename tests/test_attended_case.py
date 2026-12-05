@@ -19,7 +19,7 @@ import tools.attended_case as ac  # noqa: E402
 from tests.test_http_probe import FakeKaipoke  # noqa: E402
 from tests.test_kaipoke_actual import FakeConn, FakeSession, page_html  # noqa: E402
 from tests.test_kaipoke_apply import (  # noqa: E402
-    CHANGE_EST, CHK, DELL, EDIT, ENTRY, REGIS, REL, REL_MULTI, SEARCH, TWO_BEFORE, VALIDATE, add_routes,
+    CHANGE_EST, CHK, DELL, EDIT, ENTRY, INIT, REGIS, REL, REL_MULTI, SEARCH, TWO_BEFORE, VALIDATE, add_routes,
     edit_routes, ej, ej2, paths, plan_row, sent, two_routes)
 from tests.test_kaipoke_apply_remaining import new_two_json  # noqa: E402
 
@@ -73,11 +73,15 @@ def step(steps, name, **match):
     return [s for s in steps if s["step"] == name and all(s.get(k) == v for k, v in match.items())]
 
 
-def need_t_c(tmp_path):
-    """T-D・T-E の --write は T-C で足した試しの行に書く（state/T-C.json が要る）"""
+def need_t_c(tmp_path, **row):
+    """T-D・T-E の --write は T-C で足した試しの行に書く（state/T-C.json が要る）。既定は D_ARGS・E_ARGS の行
+    （12/5 09:00〜09:35・職員 201/202・精神の正看）。T-C の前向きが残す形と同じ"""
     state = tmp_path / "state"
     state.mkdir(parents=True, exist_ok=True)
-    (state / "T-C.json").write_text("{}", encoding="utf-8")
+    r = {"day": 5, "to_day": None, "start": "09:00", "end": "09:35", "staff1": "201", "staff2": "202",
+         "service": "精神基本療養費Ⅰ・正看", "to_service": "", **row}
+    (state / "T-C.json").write_text(json.dumps({"case": "T-C", "month": "2026-12", "user_id": "1001", "row": r},
+                                               ensure_ascii=False), encoding="utf-8")
 
 
 def a_routes():
@@ -299,6 +303,10 @@ def test_t_c_add_two_person_row_then_revert_deletes_it(tmp_path):
     w = step(steps, "write")[0]
     assert w["status"] == "success" and len(w["write_body_check"]["sent"]) == 1
     assert (tmp_path / "state" / "T-C.json").exists() and not any(n in text for n in NAMES)
+    saved = json.loads((tmp_path / "state" / "T-C.json").read_text(encoding="utf-8"))
+    assert (saved["month"], saved["user_id"]) == ("2026-12", "1001")
+    assert {k: saved["row"][k] for k in ("day", "start", "end", "staff1", "staff2", "service")} == {
+        "day": 6, "start": "10:00", "end": "10:30", "staff1": "202", "staff2": "201", "service": "基本療養費Ⅰ・准看"}
 
     kpk2 = flow({}, [ONE_PLUS_TWO, ONE], {"5001": ej(), "5100": new_two_json()})
     code, steps, text = run_main(tmp_path, kpk2, C_ARGS + ["--revert", "--write"],
@@ -647,3 +655,106 @@ def test_readd_compare_refuses_grade_other_than_original():
     R._compare("regisMonthlyShiftsFromPopup", [("inPopupEstimate1", "02"), ("inPopupEstimate3", "01"),
                                                ("listDayStr", "2026/12/05"), ("nameScreen", "x")])
     assert R.writes[-1]["mode"] == "readd" and R.writes[-1]["soft_diff"] == ["nameScreen"]
+
+
+# -----------------------------------------------------------------------------
+# 削除の後の比べ方は許す欄を名指し（_SCREEN_STATE だけ）・T-C の行の守り・doInitPopup の数
+# -----------------------------------------------------------------------------
+
+ORIG = [("inPopupEstimate3", "01"), ("listDayStr", "2026/12/05"), ("daySelected", ""), ("insuranceDivOff", "0"),
+        ("inPopupAmount", "100"), ("userId", "1001"), ("inPopupDiscountRate", "0")]
+ADD = [(k, "03" if k == "inPopupEstimate3" else v) for k, v in ORIG]
+
+
+def after_delete(adds):
+    R = ac.RecordingTransport
+    R.expected = [("checkDeleteMonthlyShiftsFromPopup", ORIG), ("validateMonthlyService", ADD)]
+    R.writes, R.mismatch, R.refused = [{"what": "dellMonthlyShiftsFromPopup"}], [], []
+    R.adds_after_delete = adds
+    return R
+
+
+@pytest.mark.parametrize("field", ["insuranceDivOff", "inPopupAmount", "userId", "inPopupDiscountRate"])
+@pytest.mark.parametrize("adds, base, mode", [(1, ADD, "after_delete"), (2, ORIG, "readd")])
+def test_after_delete_blocks_any_field_other_than_screen_state(field, adds, base, mode):
+    """削除の後の追加・足し直しは、画面の状態（daySelected・nameScreen）のほかの欄が 1 つでも違えば送らない"""
+    R = after_delete(adds)
+    body = [(k, "9" if k == field else v) for k, v in base]
+    with pytest.raises(ac.WriteBodyMismatch) as e:
+        R._compare("regisMonthlyShiftsFromPopup", body)
+    assert (e.value.info["mode"], e.value.info["fields"]) == (mode, [field])
+    assert R.writes == [{"what": "dellMonthlyShiftsFromPopup"}]
+
+
+@pytest.mark.parametrize("adds, base, mode", [(1, ADD, "after_delete"), (2, ORIG, "readd")])
+def test_after_delete_day_selected_only_passes_as_soft_diff(adds, base, mode):
+    R = after_delete(adds)
+    R._compare("regisMonthlyShiftsFromPopup", [(k, "5" if k == "daySelected" else v) for k, v in base])
+    assert (R.writes[-1]["mode"], R.writes[-1]["soft_diff"]) == (mode, ["daySelected"]) and R.mismatch == []
+
+
+def test_screen_state_is_only_day_selected_and_name_screen():
+    allowed = [k for k in ("daySelected", "nameScreen", "listDayStr", "inPopupAmount", "insuranceDivOff", "userId",
+                           "inPopupDiscountRate", "idMonthlyDetails") if ac._SCREEN_STATE.match(k)]
+    assert allowed == ["daySelected", "nameScreen"]
+
+
+@pytest.mark.parametrize("case, argv, row, problems", [
+    ("T-D", D_ARGS, {"day": 6}, ["day"]),
+    ("T-E", E_ARGS, {"staff2": "203"}, ["staff2"]),
+    ("T-E", E_ARGS, {"start": "10:00", "end": "10:35"}, ["start", "end"]),
+    ("T-D", D_ARGS, {"service": "精神基本療養費Ⅰ・准看"}, ["service"]),
+])
+def test_t_d_t_e_write_refuses_row_other_than_t_c(tmp_path, case, argv, row, problems):
+    need_t_c(tmp_path, **row)
+    kpk = FakeKaipoke(a_routes())
+    code, steps, _ = run_main(tmp_path, kpk, argv + ["--write"], [])
+    ab = step(steps, "abort")[0]
+    assert code == 2 and (ab["reason"], ab["problems"]) == ("t_c_row_mismatch", problems) and kpk.calls == []
+    assert not (tmp_path / "state" / f"{case}.json").exists()
+
+
+def test_t_c_state_without_row_is_refused(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir(parents=True)
+    (state / "T-C.json").write_text("{}", encoding="utf-8")
+    kpk = FakeKaipoke(a_routes())
+    code, steps, _ = run_main(tmp_path, kpk, E_ARGS + ["--write"], [])
+    assert code == 2 and step(steps, "abort")[0]["problems"] == ["t_c_row_missing"] and kpk.calls == []
+
+
+def test_t_d_revert_and_t_e_after_t_d_use_the_moved_day(tmp_path):
+    """T-D で日を替えた後は、T-D の戻しは --to-day が T-D.json の to_day、T-E は替えた先の日（--day）でないと止める"""
+    need_t_c(tmp_path)
+    state = tmp_path / "state"
+    (state / "T-D.json").write_text(json.dumps({"case": "T-D", "row": {"day": 5, "to_day": 6}}), encoding="utf-8")
+    p = ac.parse_args
+    assert ac.t_c_row_check(p(D_ARGS + ["--revert"]), state) == []
+    assert ac.t_c_row_check(p(case_args("T-D", 5, "09:00", "09:35", "201", "202", "psy-sei", "--to-day", "7",
+                                        "--revert")), state) == ["to_day"]
+    e6 = case_args("T-E", 6, "09:00", "09:35", "201", "202", "psy-sei", "--to-service", "psy-jun")
+    assert ac.t_c_row_check(p(e6), state) == [] and ac.t_c_row_check(p(E_ARGS), state) == ["day"]
+    (state / "T-D.json").replace(state / "T-D.reverted.json")  # 戻した後は T-C の日
+    assert ac.t_c_row_check(p(E_ARGS), state) == [] and ac.t_c_row_check(p(e6), state) == ["day"]
+
+
+def test_add_op_calls_do_init_popup_once_per_add(tmp_path):
+    """RecordingTransport は、削除の後の 2 つ目の追加（足し直し）を doInitPopup の数で見分ける。add_op が 1 回の
+    追加で doInitPopup をちょうど 1 回呼ぶことを押さえる（増えたら足し直しの見分けが狂う）"""
+    kpk = c_forward()  # T-C：dry_run の追加 1 回・書く追加 1 回
+    assert run_main(tmp_path / "c", kpk, C_ARGS + ["--write"], [csv_of(*C_BEFORE), csv_of(*C_AFTER)])[0] == 0
+    assert paths(kpk).count(INIT) == 2 and paths(kpk).count(REGIS) == 1
+    need_t_c(tmp_path / "e")  # T-E：dry_run の追加 1 回・書く追加 1 回（削除の後）
+    kpk = e_forward()
+    assert run_main(tmp_path / "e", kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_JUN)])[0] == 0
+    assert paths(kpk).count(INIT) == 2 and ac.RecordingTransport.adds_after_delete == 1
+    need_t_c(tmp_path / "r")  # T-E の足し直し：dry_run の追加 1 回・書く追加 1 回・足し直し 1 回
+    n = []
+
+    def validate(data):
+        n.append(1)
+        return {"msg": ["エラー"], "focus": []} if len(n) == 2 else {"msg": [], "focus": []}
+    kpk = e_forward(validate=validate, lists=[TWO_ON5, EMPTY, BACK5],
+                    edits={"5001": ej2(est=("02", "01", "01")), "5300": ej2(accompany=False, est=("02", "01", "01"))})
+    assert run_main(tmp_path / "r", kpk, E_ARGS + ["--write"], [csv_of(*E_SEI), csv_of(*E_SEI)])[0] == 3
+    assert paths(kpk).count(INIT) == 3 and ac.RecordingTransport.adds_after_delete == 2

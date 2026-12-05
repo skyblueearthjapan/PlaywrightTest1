@@ -30,9 +30,10 @@
   4 write    --write のときだけ。HTTP_OBSERVED のそのケースだけをこのプロセスの中で True にして送る
              （リポジトリの既定も本番の config/engine.json も変えない）。旗もこのプロセスの中だけで http。
              書き込みの本文は、送る前に dry_run の同じ段の本文（validate・削除の確認）と tokenValue のほかを
-             全部比べ、違えば送らずに止める。同じ段で削除を送った後の追加（と足し直し）だけは、業務の欄
-             （_BUSINESS）で比べ、ほかの欄の違いは soft_diff として出して止めない。足し直しは dry_run の追加と
-             区分の欄のほかが同じで、区分の欄が元の行（削除の確かめの本文）と同じときだけ送る。
+             全部比べ、違えば送らずに止める。同じ段で削除を送った後の追加（と足し直し）だけは、画面の状態の欄
+             （_SCREEN_STATE：daySelected・nameScreen）の違いを soft_diff として出して止めない。ほかの欄は
+             全部同じでなければ送らない（許す欄を名指しする）。足し直しは dry_run の追加と区分の欄のほかが同じで、
+             区分の欄が元の行（削除の確かめの本文）と同じときだけ送る。
              一度止めたら、その後の書き込み（足し直しも）は送らない。書いた直後に /api/status をもう一度出す
   5 diff     書いた後に CSV を取り直し、行のハッシュの集合の差・対象の方の行・職員２/職種２/同行２ を出す
   6 revert   --revert は逆の操作（T-A↔T-B・T-C は消す・T-D は日を戻す・T-E は区分を戻す）。--write と組むと
@@ -50,7 +51,8 @@
   - RPA は呼ばない（振り分けが RPA に回る形なら、書く前に止める。窓を開いてから RPA へ回す形が出たら、
     RPA の代わりの作り物が skipped を返すだけ）
   - 同じケースの前向きの書き込みは 1 回だけ（state/<ケース>.json があれば止める。戻すと .reverted に替わる）
-  - T-D・T-E の --write は state/T-C.json があるときだけ（対象が T-C で足した試しの行であること）
+  - T-D・T-E の --write は state/T-C.json があるときだけ。T-C.json の行（月・利用者・日・時刻・職員・区分）と
+    引数が合わなければ止める（対象が T-C で足した試しの行であること。T-D で日を替えた後は替えた先の日）
   - 戻しの書き込みも 1 回だけ（送る前に state/<ケース>.revert_sent.json を書く。もう一度は --retry-revert）
   - 箱の中でログインすると、PO の Chrome のカイポケのセッションが切れることがある（同じアカウントのため）
   - 本番の接続（api_server の中）とは別のログイン。本番の接続は次の仕事でログインし直す
@@ -104,15 +106,11 @@ CASES = {
 _SHOW = re.compile(r"^(chargeStaff[123](Id|JobDivision|AccompanyFlag)1|listDayStr|daySelected|idMonthlyDetails|"
                    r"inPopupEstimate[123]|inPopupEstimationTimeDivision|inPopupInsuranceDivision|inPopupPopupMode|"
                    r"inPopup(Start|End)(Hour|Minute1|Minute2))$")
-# 削除を送った後の追加・足し直しで比べる業務の欄（区分・時刻・日・職員・職種・同行・曜日の印・週の割り当て・
-# 予定実績・事業所・保険・サービス）。daySelected（一覧で選んでいた日）・nameScreen などの画面の状態は、削除の後の
-# 一覧で替わりうるので入れない（違いは soft_diff）
-_BUSINESS = re.compile(r"^(chargeStaff\d+(Id|JobDivision|AccompanyFlag)\d+|listDayStr|idMonthlyDetails|"
-                       r"inPopupEstimate\d+|inPopupEstimationTime(Division)?|inPopupInsuranceDivision|"
-                       r"inPopupPopupMode|inPopup(Start|End)(Hour|Minute1|Minute2)|inPopup(Mon|Tue|Wed|Thu|Fri|Sat|Sun)"
-                       r"PlanFlag|inPopupWeekUnitAssignmentDivision|planAchievementDivision|"
-                       r"inPopupPlanAchievementsDivision|inPopupServicePlant|inPopupServiceOfferYm|"
-                       r"inPopupUserInternalId|inPopupServiceKindId|inPopupServiceCd)$")
+# 削除を送った後の追加・足し直しで、dry_run と違ってよい欄（許す欄を名指しする。ほかの欄は全部同じでなければ送らない）。
+# どちらも add_op が一覧の画面の値（t.popup_static の daySelected・nameScreen：lib/kaipoke_apply.py の add_op の
+# common）から入れる画面の状態で、削除の後に読み直す一覧で替わりうる（12/5 の T-E の作り物の試しで daySelected）。
+# ほかの欄は、替わる証拠（観察の記録・lib のコード）が無いので許さない（違いは止める）
+_SCREEN_STATE = re.compile(r"^(daySelected|nameScreen)$")
 _GRADE = re.compile(r"^(inPopupEstimate\d+|inPopupEstimationTimeDivision)$")  # 足し直しで元の行の値になる欄
 _WATCH = ("doDisplayHelper", "validateMonthlyService", "ajaxCheckHasRelationHelpers",
           "checkDeleteMonthlyShiftsFromPopup", "regisMonthlyShiftsFromPopup", "dellMonthlyShiftsFromPopup")
@@ -508,10 +506,12 @@ class RecordingTransport(kap.ApplyTransport):
     dry_run（expected が None）では、書く前の確かめの段（_CHECK_FOR の値）の本文を checks に残す（表示しない）。
     書く run では、k 番目の書き込みの本文を dry_run の k 番目の確かめの本文と tokenValue のほかを全部比べ、
     違えば送らずに WriteBodyMismatch を上げる（_guard が fail にする。送っていないので流し直しもしない）。
-    同じ run で削除を送った後（T-E の消して足す）は、一覧が替わるので画面の状態の欄が変わりうる。そこで
-      - 追加：業務の欄（_BUSINESS）が dry_run の追加と同じなら送る。ほかの欄の違いは soft_diff に出す
-      - 足し直し（削除の後の 2 つ目の追加。doInitPopup の数で見分ける）：区分の欄（_GRADE）のほかの業務の欄が
-        dry_run の追加と同じで、区分の欄が元の行（dry_run の削除の確かめの本文）と同じなら送る
+    同じ run で削除を送った後（T-E の消して足す）は、一覧が替わるので画面の状態の欄（_SCREEN_STATE）が変わりうる。
+      - 追加：_SCREEN_STATE のほかの欄が全部 dry_run の追加と同じなら送る。_SCREEN_STATE の違いは soft_diff に出す
+      - 足し直し（削除の後の 2 つ目の追加）：_SCREEN_STATE と区分の欄（_GRADE）のほかが dry_run の追加と同じで、
+        区分の欄が元の行（dry_run の削除の確かめの本文）と同じなら送る
+    足し直しの見分けは doInitPopup の数による。add_op は 1 回の追加で doInitPopup をちょうど 1 回呼ぶ
+    （lib/kaipoke_apply.py の add_op。試験 test_add_op_calls_do_init_popup_once_per_add が押さえる）
     一度止めたら、その run の後の書き込みは比べずに送らない（refused に残す）"""
     sink: list = []
     checks: list = []         # dry_run：[(what, 本文 tokenValue なし)]
@@ -541,9 +541,9 @@ class RecordingTransport(kap.ApplyTransport):
                 rec["problem"] = "no_dry_run_step"
             else:
                 add_body, orig = exp[adds[-1]][1], exp[dels[-1]][1]
-                hard = _differs(add_body, body, lambda k: _BUSINESS.match(k) and not _GRADE.match(k))
+                hard = _differs(add_body, body, lambda k: not _SCREEN_STATE.match(k) and not _GRADE.match(k))
                 grade = _differs(orig, body, lambda k: bool(_GRADE.match(k)))
-                soft = _differs(add_body, body, lambda k: not _BUSINESS.match(k))
+                soft = _differs(add_body, body, lambda k: bool(_SCREEN_STATE.match(k)))
                 if hard or grade:
                     rec.update(problem="body_differs", fields=hard, grade_not_original=grade,
                                values={k: [_values(add_body).get(k), _values(body).get(k)] for k in hard
@@ -558,8 +558,8 @@ class RecordingTransport(kap.ApplyTransport):
         elif exp[i][1] != body:
             if deleted:
                 rec["mode"] = "after_delete"
-                hard = _differs(exp[i][1], body, lambda k: bool(_BUSINESS.match(k)))
-                soft = _differs(exp[i][1], body, lambda k: not _BUSINESS.match(k))
+                hard = _differs(exp[i][1], body, lambda k: not _SCREEN_STATE.match(k))
+                soft = _differs(exp[i][1], body, lambda k: bool(_SCREEN_STATE.match(k)))
                 if hard:
                     rec.update(problem="body_differs", fields=hard,
                                values={k: [_values(exp[i][1]).get(k), _values(body).get(k)] for k in hard
@@ -690,6 +690,41 @@ def parse_args(argv=None):
     return a
 
 
+def state_row(a) -> dict:
+    """前向きの記録に残す、書いた行の形（T-D・T-E が T-C の行かを確かめるため）"""
+    return {"day": a.day, "to_day": a.to_day, "start": a.start, "end": a.end, "staff1": a.staff1,
+            "staff2": a.staff2, "service": a.service, "to_service": a.to_service}
+
+
+def t_c_row_check(a, state_dir: Path) -> list:
+    """T-D・T-E の --write の対象が、T-C で足した試しの行か（T-C.json の行と引数を比べる）。違いのコードの並び。
+    月・利用者・開始・終了・職員１・職員２・区分は T-C と同じ。書く行の日は T-C の日。ただし T-D の戻しは
+    T-D で替えた先の日（--to-day が T-D.json の to_day）、T-D を戻す前の T-E も T-D で替えた先の日"""
+    tc = json.loads((state_dir / "T-C.json").read_text(encoding="utf-8"))
+    row = tc.get("row") if isinstance(tc, dict) else None
+    if not isinstance(row, dict):
+        return ["t_c_row_missing"]
+    pairs = (("month", a.month, tc.get("month")), ("user_id", a.user_id, tc.get("user_id")),
+             ("staff1", a.staff1, row.get("staff1")), ("staff2", a.staff2, row.get("staff2")),
+             ("service", a.service, row.get("service")))
+    problems = [k for k, mine, theirs in pairs if mine != theirs]
+    for k in ("start", "end"):
+        if kap._hhmm(getattr(a, k)) != kap._hhmm(row.get(k) or ""):
+            problems.append(k)
+    td_file = state_dir / "T-D.json"
+    moved = None
+    if td_file.exists():  # T-D で日を替えて、まだ戻していない
+        moved = (json.loads(td_file.read_text(encoding="utf-8")).get("row") or {}).get("to_day")
+    if a.case == "T-D":
+        if a.day != row.get("day"):
+            problems.append("day")
+        if a.revert and (moved is None or a.to_day != moved):
+            problems.append("to_day")
+    elif a.day != (moved if moved is not None else row.get("day")):
+        problems.append("day")
+    return problems
+
+
 def _ref(a):
     if a.ref_day:
         return a.ref_day, a.ref_start or a.start, a.ref_end or a.end
@@ -736,6 +771,11 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
             raise Abort("already_written", note=f"{state_file.name} があります。先に --revert で戻す")
         if a.write and a.case in ("T-D", "T-E") and not (state_dir / "T-C.json").exists():
             raise Abort("t_c_row_required", note="T-D・T-E は T-C で足した試しの行に書く。T-C.json がありません")
+        if a.write and a.case in ("T-D", "T-E"):
+            tc_problems = t_c_row_check(a, state_dir)
+            if tc_problems:
+                raise Abort("t_c_row_mismatch", problems=tc_problems,
+                            note="引数が T-C.json の行（月・利用者・日・時刻・職員・区分）と合いません")
         if a.write and a.revert and revert_mark.exists() and not a.retry_revert:
             raise Abort("revert_already_sent", note=f"{revert_mark.name} があります。CSV で今の形を確かめてから "
                                                     "--retry-revert")
@@ -777,7 +817,7 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
             st_bw = check_idle(out, fetch, "before_write")
             prev_mark = None
             if not a.revert:
-                saved_state = {"case": a.case, "month": a.month, "user_id": a.user_id,
+                saved_state = {"case": a.case, "month": a.month, "user_id": a.user_id, "row": state_row(a),
                                "created_at": (now or _dt.datetime.now)().isoformat(),
                                "status_before": st0, "status_points": [st0, st_bw], "pre": pre}
                 state_file.write_text(json.dumps(saved_state, ensure_ascii=False), encoding="utf-8")
@@ -823,14 +863,16 @@ def main(argv=None, *, out=None, session_factory=None, fetch=None, csv_fn=None, 
                 view, d = restore_view(base, post)
                 restored = view["rows_equal"]
                 points = (saved.get("status_points") or [saved.get("status_before")]) + [st0, st_bw, st_w]
+                activity = rpa_activity(points)
                 out.emit("revert_check", restored=restored, **view, pre_test_sha256=base["sha256"],
-                         now_sha256=post["sha256"], **rpa_activity(points),
+                         now_sha256=post["sha256"], **activity,
                          **({} if restored else {"diff": d}))
                 # 対象の方の行は戻り、ほかの方の行だけが変わった（試しの間にだれかが書いた疑い）。この試しの
                 # 戻しは済んだので記録は戻し済みにし、数字 5 で知らせる（ほかの方の行は人が確かめる）
                 only_others = view["concurrent_edit_suspected"] and code == 0
                 if only_others:
                     out.emit("warning", reason="concurrent_edit_suspected", others_changed=view["others_changed"],
+                             rpa_job_ran_during_test=activity["rpa_job_ran_during_test"],
                              message="対象の方の行は戻りました。ほかの方の行が試しの間に変わっています。"
                                      "その時刻の RPA・らく助の記録と、カイポケの画面で確かめてください")
                     code = 5
