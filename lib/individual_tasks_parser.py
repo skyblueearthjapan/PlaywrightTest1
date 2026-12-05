@@ -69,6 +69,27 @@ def parse_header_dates(html: str) -> list[Date]:
     return [Date(int(d[:4]), int(d[4:6]), int(d[6:8])) for d in days]
 
 
+def _row_staff_name(row_html: str) -> str:
+    """職員名: th 内の表示 span を結合 (姓 + 全角空白 + 名 = CareFlow マスタと同形式)"""
+    th_end = row_html.find('</th>')
+    th_html = row_html[:th_end] if th_end >= 0 else row_html
+    th_visible = _RE_HIDDEN_SPAN.sub('', th_html)
+    ul_pos = th_visible.find('<ul')
+    name_zone = th_visible[:ul_pos] if ul_pos >= 0 else th_visible
+    name_parts = [s.strip() for s in _RE_SPAN_TEXT.findall(name_zone) if s.strip()]
+    return '　'.join(name_parts)
+
+
+def parse_staff_rows(html: str) -> list[dict]:
+    """全職員表示の週の画面の職員の行 [{staff_kaipoke_id, staff_name}]（段階 5：名前から職員の内部 ID を引く）"""
+    m = re.search(r'id="scheduleShifts".*?</table>', html, re.S)
+    if not m:
+        raise ValueError("scheduleShifts table not found")
+    parts = _RE_ROW_SPLIT.split(m.group(0))
+    return [{'staff_kaipoke_id': parts[i], 'staff_name': _row_staff_name(parts[i + 1])}
+            for i in range(1, len(parts) - 1, 2)]
+
+
 def parse_individual_tasks(html: str) -> list[dict]:
     """HTML 全体から個別業務レコードを抽出する。
 
@@ -95,14 +116,8 @@ def parse_individual_tasks(html: str) -> list[dict]:
         staff_id = parts[idx]
         row_html = parts[idx + 1]
 
-        # 職員名: th 内の表示 span を結合 (姓 + 全角空白 + 名 = CareFlow マスタと同形式)
+        staff_name = _row_staff_name(row_html)
         th_end = row_html.find('</th>')
-        th_html = row_html[:th_end] if th_end >= 0 else row_html
-        th_visible = _RE_HIDDEN_SPAN.sub('', th_html)
-        ul_pos = th_visible.find('<ul')
-        name_zone = th_visible[:ul_pos] if ul_pos >= 0 else th_visible
-        name_parts = [s.strip() for s in _RE_SPAN_TEXT.findall(name_zone) if s.strip()]
-        staff_name = '　'.join(name_parts)
 
         rest = row_html[th_end + len('</th>'):] if th_end >= 0 else row_html
         cells = _RE_TD_SPLIT.split(rest)[1:]

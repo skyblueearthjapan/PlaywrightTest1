@@ -19,6 +19,7 @@
   （/api/config で動いたまま変えられる）。段階 3 の月の実績の操作は lib/kaipoke_actual.py。
   段階 4 の予定の反映は行の種類ごとの旗 apply_edit_staff・apply_edit_time・apply_delete・apply_add・
   apply_date_change（lib/kaipoke_apply.py）。
+  段階 5 のイベントの書き込みは engine.events_write（lib/kaipoke_events.py）。
   既定は "rpa"（今のまま）。"rpa" の間は、この部品のスレッドもブラウザも作らない。
 """
 
@@ -50,7 +51,8 @@ JST = _dt.timezone(_dt.timedelta(hours=9))
 
 # 段階 4（予定の反映 /api/apply）は行の種類ごとに旗を分ける（lib/kaipoke_apply.py）
 APPLY_ENGINE_OPS = ("apply_edit_staff", "apply_edit_time", "apply_delete", "apply_add", "apply_date_change")
-ENGINE_OPS = ("export", "events_read", "actual", "care_record") + APPLY_ENGINE_OPS
+# 段階 5：イベント（個別業務）の書き込み（/api/individual-tasks-apply と /api/apply のイベントの行）
+ENGINE_OPS = ("export", "events_read", "actual", "care_record", "events_write") + APPLY_ENGINE_OPS
 ENGINE_VALUES = ("rpa", "http")
 DEFAULT_ENGINE = "rpa"
 

@@ -144,6 +144,9 @@ _WRITE_PATHS = re.compile(
     r"|addIndividualMonthlyShiftAssign|deleteIndividualMonthlyShiftAssign)/?$"
 )
 
+# 個別業務の窓を開く送り先（12/5 の画面の観察。staffScheduleDaily は 12/4 の T8 で 500）
+EVENT_INIT_PATH = "/bizhnc/staffSchedule/initIndividualPopup/"
+
 # 個別業務の削除の送り先（パスがこれと完全に一致するものだけ）
 _EVENT_DELETE_PATH = re.compile(
     r"/bizhnc/(staffSchedule|staffScheduleDaily|monthlyShiftsList)/deleteIndividualMonthlyShiftAssign/?")
@@ -2238,14 +2241,15 @@ class Probe:
         if tok is not None:
             ov["tokenValue"] = tok
             self.remember_token(tok)
-        # 画面の showIndividualAdd が入れる値（12/4 の実地：無いと 500）
+        # 画面の showIndividualAdd が入れる値。serviceDate・currentDate などは週の画面の値のまま
         names = {c.get("name") for c in init_ctrls}
         for k, v in (("showPopupIndividual", "1"), ("type", "0"), ("isShowPopup", "1")):
             if k in names:
                 ov[k] = v
         init_body = compose_static(init_ctrls, ov)
-        _, popup_html, _ = self.request("POST", "/bizhnc/staffScheduleDaily/initIndividualPopup/", pairs=init_body,
-                                        kind="ajax", what="initIndividualPopup")
+        # 12/5 の画面の観察：窓は staffSchedule/initIndividualPopup/ で開く（staffScheduleDaily は 12/4 に 500）
+        _, popup_html, _ = self.request("POST", EVENT_INIT_PATH, pairs=init_body, kind="ajax",
+                                        what="initIndividualPopup")
         self.save(f"{tag}_initIndividualPopup.html", popup_html)
         proot = parse_html(popup_html)
         ctrls = form_controls(proot, "formIndividualMonthlyShiftAssignPopup")
@@ -2272,8 +2276,12 @@ class Probe:
             ov.update({f"{prefix}Hour": hv, mn[0]: tv, mn[1]: ovv})
         if not defaults.get("actDate"):
             raise StopProbe("act_date_empty", "actDate の形（未観察）が分からないので送らない")
-        # 窓の form に入っている actDate（サーバーが決めた日）が、頼んだ日と同じか（同じ形 YYYY/MM/DD に直して比べる）
-        act = format_list_day(defaults.get("actDate"))
+        # 窓の form に入っている actDate（サーバーが決めた日）が、頼んだ日と同じか（同じ形 YYYY/MM/DD に直して比べる）。
+        # 12/5 の観察：actDate は日をカンマでつなぐ（"2026/12/27,"）。1 日だけのときだけ送る
+        act_parts = [x.strip() for x in str(defaults.get("actDate")).split(",") if x.strip()]
+        if len(act_parts) > 1:
+            raise StopProbe("act_date_mismatch", {"days": len(act_parts)})
+        act = format_list_day(act_parts[0]) if act_parts else ""
         if not act:
             raise StopProbe("act_date_unrecognized", {"len": len(str(defaults.get("actDate")))})
         if act != date_str.replace("-", "/"):
@@ -2327,23 +2335,27 @@ class Probe:
         args = self._event_args(html, task_id, staff, day)
         if len(args) != 1:
             raise StopProbe("event_args_not_unique", len(args))
-        a_ym, a_div, a_id, a_day, a_staff = args[0]
+        a_ym, _div, a_id, a_day, a_staff = args[0]
         root = parse_html(html)
         init_ctrls = form_controls(root, "initPopupIndividual")
         if init_ctrls is None:
             raise StopProbe("init_form_not_found", "initPopupIndividual（未観察）")
+        # 週の画面の showIndividualEdit(ym, 区分, 個別業務ID, 日, 職員ID) が入れる値（区分は使わない）。
+        # 編集の窓は実地で未観察：欄が 1 つでも無ければ送らない（立ち会いの試しで確かめる）
         ov, used = self._fill_candidates(init_ctrls, {
             "ym": (("serviceOfferYm",), a_ym),
-            "div": (("individualPlanAchievementDivisionUpdate", "planActDivision", "popupIndividualPlanActDivision"),
-                    a_div),
-            "id": (("bizhncMonthlyServiceDetailsInternalId", "bizhncMonthlyServiceActDateInternalId"), a_id),
-            "day": (("serviceOfferDay",), a_day),
-            "staff": (("staffMemberInternalId",), a_staff)})
-        if set(used) != {"ym", "div", "id", "day", "staff"}:
+            "id": (("bizhncMonthlyServiceDetailsInternalId",), a_id),
+            "day": (("enforcementDay",), a_day),
+            "staff": (("staffMemberInternalId",), a_staff),
+            "show": (("showPopupIndividual",), "3"),
+            "is_show": (("isShowPopup",), "1")})
+        if set(used) != {"ym", "id", "day", "staff", "show", "is_show"}:
             raise StopProbe("init_form_fields_unknown", {"found": used, "names": [c.get("name") for c in init_ctrls]})
+        if "type" in {c.get("name") for c in init_ctrls}:
+            ov["type"] = "0"
         init_body = compose_static(init_ctrls, ov)
-        _, popup_html, _ = self.request("POST", "/bizhnc/staffScheduleDaily/initIndividualPopup/", pairs=init_body,
-                                        kind="ajax", what="initIndividualPopup")
+        _, popup_html, _ = self.request("POST", EVENT_INIT_PATH, pairs=init_body, kind="ajax",
+                                        what="initIndividualPopup")
         self.save(f"{tag}_initIndividualPopup.html", popup_html)
         proot = parse_html(popup_html)
         ctrls = form_controls(proot, "formIndividualMonthlyShiftAssignPopup")
@@ -2352,10 +2364,18 @@ class Probe:
         link = proot.find(id="linkDeleteIndividual")
         if link is None or not link.attrs.get("value"):
             raise StopProbe("delete_link_not_found")
-        del_url = check_allowed("POST", link.attrs["value"])
+        # 画面の値は「…/deleteIndividualMonthlyShiftAssign;jsessionid=…」（週の画面の HTML）。;jsessionid は外す
+        del_url = check_allowed("POST", re.sub(r";jsessionid=[^/?#]*", "", link.attrs["value"], flags=re.I))
         if not _EVENT_DELETE_PATH.fullmatch(urlsplit(del_url).path):
             raise StopProbe("delete_link_unexpected", urlsplit(del_url).path)
         vals = dict(serialize_controls(ctrls))
+        empty = [n for n in ("bizhncMonthlyServiceDetailsInternalId", "bizhncMonthlyServiceActDateInternalId",
+                             "individualPlanAchievementDivisionUpdate", "updateDateAndTimeDb", "actDate",
+                             "staffMemberInternalId", "tokenValue") if not (vals.get(n) or "").strip()]
+        if empty:
+            raise StopProbe("delete_popup_field_missing", empty)
+        if (vals["bizhncMonthlyServiceDetailsInternalId"], vals["staffMemberInternalId"]) != (task_id, staff):
+            raise StopProbe("delete_popup_mismatch")
         shown = join_hhmm(vals.get("popupIndividualStartHour"), *self._split_minute(ctrls, vals, "popupIndividualStart"))
         shown_end = join_hhmm(vals.get("popupIndividualEndHour"), *self._split_minute(ctrls, vals, "popupIndividualEnd"))
         if (shown, shown_end) != (t["start"], t["end"]):

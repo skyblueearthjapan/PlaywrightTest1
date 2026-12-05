@@ -13,6 +13,10 @@
   apply_add          追加（医療・サービス内容あり）
   apply_date_change  日の変更（1 人訪問・医療）→ 今の _apply_move_with_reorder と同じ順の「足して消す」
 
+イベントの行（段階 5・旗 events_write）：追加の行で日・時刻・職員・名前がそろうものは、http の利用者の後に
+lib/kaipoke_events.py で 1 行ずつ直接送る（職員は週の画面の名前から引く。同じイベントがあれば skipped）。
+ほかのイベントの行は今の RPA の Phase 2。
+
 RPA のままにする行（旗が http でも）：医療保険でない行（介護保険・業務種別が空・イベント）、2 名訪問の行
 （staff2_from/to がある）、請求区分の変更（grade_change）、担当なし（未割当・空）、日・時刻が読めない行、
 サービス内容が空の追加・日の変更、何も変わらない変更、精神の 30 分（下の PSYCHIATRIC_30MIN_HTTP）。
@@ -191,6 +195,16 @@ def plan_routes(corrections: list, engines: dict):
             http_ids.update(id(c) for c in cs)
     rpa = [c for c in corrections if id(c) not in http_ids]
     return http_users, rpa
+
+
+def plan_event_routes(rows: list, engines: dict):
+    """(http で送るイベントの行 [行…], RPA へ渡す行 [行…]（元の順）)。旗 events_write が http のときだけ"""
+    if engines.get("events_write", DEFAULT_ENGINE) != "http":
+        return [], list(rows)
+    from lib.kaipoke_events import is_http_event
+    http = [c for c in rows if is_http_event(c)]
+    ids = {id(c) for c in http}
+    return http, [c for c in rows if id(c) not in ids]
 
 
 def filter_corrections(corrections, limit=None, action_filter=None, business_type_filter=None, target_users=None):
@@ -778,8 +792,9 @@ def _rpa_skip_detail(c, reason, status="skipped", message=""):
 
 
 def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headless, dry_run, correction_sheet,
-                    progress_callback=None, session=None, log=print, sleep=time.sleep, clock=time.monotonic) -> dict:
-    """http の利用者を先に直接送り、終わってから残りを run_auto_apply へ 1 回で渡す"""
+                    progress_callback=None, session=None, log=print, sleep=time.sleep, clock=time.monotonic,
+                    http_events=(), read_week=None) -> dict:
+    """http の利用者を先に直接送り、次に http のイベントの行、終わってから残りを run_auto_apply へ 1 回で渡す"""
     start_ts = time.time()
     schedule = [c for c in corrections if c.is_schedule()]
     events = [c for c in corrections if c.is_event() and c.action == "add"]
@@ -814,7 +829,8 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
 
     progress("initializing", "")
     n_http = sum(len(cs) for _, cs in http_users)
-    log(f"apply(http): 開始 http {n_http}件（利用者 {len(http_users)}名）・rpa {len(rpa_rows)}件 dry_run={dry_run}")
+    log(f"apply(http): 開始 http {n_http}件（利用者 {len(http_users)}名）・イベント {len(http_events)}件・"
+        f"rpa {len(rpa_rows)}件 dry_run={dry_run}")
     sess = session or get_session()
     ym = month.replace("-", "")
     stop = None  # None・"stopped"（止める合図）・"page_broken"・"write_unverified"
@@ -826,9 +842,10 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
     with ka._job_scope(sess):
         job = ka._Job(sess, sleep, clock)
         job.t = ApplyTransport(sleep=sleep, clock=clock)
-        progress("setup", "接続のセッションで利用者の一覧を読んでいます")
-        users = job.call(lambda conn: job.t.load_users())  # 読めなければジョブごと失敗（何も書いていない）
         transport_failures = 0
+        if http_users:
+            progress("setup", "接続のセッションで利用者の一覧を読んでいます")
+            users = job.call(lambda conn: job.t.load_users())  # 読めなければジョブごと失敗（何も書いていない）
         for user, items in http_users:
             if stop is None and is_stop_requested():
                 stop = "stopped"
@@ -865,6 +882,34 @@ def run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, *, month, headle
                     stop = "write_unverified"
                     hold_rpa = hold_rpa or sig == "timeout"
                     log("apply(http): 書いたか分からない行があるので、http の残りは送りません"
+                        + ("（時間切れのため RPA の分も送りません）" if sig == "timeout" else ""))
+                elif sig == "transport":
+                    transport_failures += 1
+                    if transport_failures >= STOP_AFTER_TRANSPORT_FAILURES:
+                        stop = "page_broken"
+                        hold_rpa = True
+                        log(f"apply(http): 通信の失敗が {transport_failures} 回続いたので止めます")
+                else:
+                    transport_failures = 0
+
+        if http_events:
+            from lib import kaipoke_events as kev
+            ejob = kev._new_job(sess, sleep, clock)
+            for c in http_events:
+                if stop is None and is_stop_requested():
+                    stop = "stopped"
+                if stop == "stopped":
+                    break
+                if stop:
+                    record({**kev.event_detail(c, "skipped", NOT_ATTEMPTED), "message": _stop_note(stop)}, "phase2")
+                    continue
+                d, sig = kev.apply_event_row(ejob, month, c, dry_run, read_week or kev.read_week_html)
+                record(d, "phase2")
+                log(f"apply(http): event_add → {d['status']} {d.get('reason') or ''}")
+                if sig in ("unknown", "timeout"):
+                    stop = "write_unverified"
+                    hold_rpa = hold_rpa or sig == "timeout"
+                    log("apply(http): 書いたか分からないイベントがあるので、http の残りは送りません"
                         + ("（時間切れのため RPA の分も送りません）" if sig == "timeout" else ""))
                 elif sig == "transport":
                     transport_failures += 1
@@ -1000,19 +1045,22 @@ def _run_rpa_part(rpa_run, rows, result, *, month, headless, dry_run, correction
 
 def apply_with_engine(rpa_run, *, correction_sheet, month, headless, dry_run, limit=None, action_filter=None,
                       business_type_filter=None, target_users=None, progress_callback=None, log=print,
-                      engines: dict | None = None, session=None, sleep=time.sleep, clock=time.monotonic) -> dict:
-    """/api/apply の入口。旗が全部 rpa（既定）か、http に当たる利用者がいなければ rpa_run を今のまま呼ぶ"""
+                      engines: dict | None = None, session=None, sleep=time.sleep, clock=time.monotonic,
+                      read_week=None) -> dict:
+    """/api/apply の入口。旗が全部 rpa（既定）か、http に当たる利用者・イベントの行がなければ rpa_run を今のまま呼ぶ"""
     rpa_args = dict(correction_sheet=correction_sheet, month=month, headless=headless, dry_run=dry_run, limit=limit,
                     action_filter=action_filter, business_type_filter=business_type_filter,
                     target_users=target_users, progress_callback=progress_callback)
     engines = engines or load_engine_config()
-    if all(engines.get(op, DEFAULT_ENGINE) != "http" for op in APPLY_ENGINE_OPS):
+    if all(engines.get(op, DEFAULT_ENGINE) != "http" for op in APPLY_ENGINE_OPS + ("events_write",)):
         return rpa_run(**rpa_args)
     corrections = filter_corrections(load_correction_sheet(correction_sheet), limit, action_filter,
                                      business_type_filter, target_users)
     http_users, rpa_rows = plan_routes(corrections, engines)
-    if not http_users:
+    http_events, rpa_rows = plan_event_routes(rpa_rows, engines)
+    if not http_users and not http_events:
         return rpa_run(**rpa_args)
     return run_apply_mixed(rpa_run, corrections, http_users, rpa_rows, month=month, headless=headless,
                            dry_run=dry_run, correction_sheet=correction_sheet, progress_callback=progress_callback,
-                           session=session, log=log, sleep=sleep, clock=clock)
+                           session=session, log=log, sleep=sleep, clock=clock, http_events=http_events,
+                           read_week=read_week)

@@ -58,6 +58,15 @@ _ALLOWED_APPLY = _ALLOWED + [
              r"|dellMonthlyShiftsFromPopup)/"),
 ]
 
+# 段階 5（イベントの書き込み）の送り先：職員スケジュール（週）の窓を開く・登録・削除だけ。
+# 12/5 の画面の観察で、窓を開くのは /bizhnc/staffSchedule/initIndividualPopup/（staffScheduleDaily は 12/4 に 500）。
+# 予定の一覧・窓の送り先は入れない（イベントの Transport から予定を書けないように）
+_ALLOWED_EVENTS = [
+    ("POST", r"/bizhnc/staffSchedule/initIndividualPopup/?"),
+    ("POST", r"/bizhnc/staffSchedule/addIndividualMonthlyShiftAssign/?"),
+    ("POST", r"/bizhnc/staffSchedule/deleteIndividualMonthlyShiftAssign/?"),
+]
+
 # 書き込みの送り先（write=True のときだけ送る）
 _WRITE_PATHS = re.compile(r"/(regisMonthlyShiftsFromPopup|dellMonthlyShiftsFromPopup|updateCareRecordForm"
                           r"|addIndividualMonthlyShiftAssign|deleteIndividualMonthlyShiftAssign)/?$")

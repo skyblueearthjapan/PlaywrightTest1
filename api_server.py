@@ -1004,6 +1004,8 @@ def api_individual_tasks_apply():
     """
     global current_task, individual_tasks_apply_result_store
     from commands.individual_tasks_apply import run_individual_tasks_apply
+    # 旗 engine.events_write（既定 rpa＝今のまま run_individual_tasks_apply を呼ぶ）。http は lib/kaipoke_events.py（段階 5）
+    from lib.kaipoke_events import individual_tasks_apply_with_engine
 
     with job_state_lock:
         if current_task["running"] or connector_busy():
@@ -1043,7 +1045,8 @@ def api_individual_tasks_apply():
             def run_apply_async_events():
                 global current_task, individual_tasks_apply_result_store
                 try:
-                    result = run_individual_tasks_apply(items, headless=headless)
+                    result = individual_tasks_apply_with_engine(
+                        run_individual_tasks_apply, items, headless=headless, log=add_log)
                     add_log(f"individual-tasks-apply 完了: ok={result.get('ok')}/{result.get('total')}")
                     with job_state_lock:
                         individual_tasks_apply_result_store = {
@@ -1067,7 +1070,8 @@ def api_individual_tasks_apply():
             thread.start()
             return jsonify({"success": True, "async": True, "job_id": job_id})
 
-        result = run_individual_tasks_apply(items, headless=headless)
+        result = individual_tasks_apply_with_engine(
+            run_individual_tasks_apply, items, headless=headless, log=add_log)
         add_log(f"individual-tasks-apply 完了: ok={result.get('ok')}/{result.get('total')}")
         return jsonify({"success": True, "result": result})
 

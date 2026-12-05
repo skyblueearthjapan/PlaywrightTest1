@@ -87,6 +87,7 @@ class Transport:
     """1 つのジョブの中で、token・一覧の HTML・利用者の一覧を持ち回す。接続の専用のスレッドからだけ使う。"""
 
     allowed = None  # 送り先の許可の一覧（None＝段階 3 の kp._ALLOWED。段階 4 は kp._ALLOWED_APPLY）
+    referer = BASE + LISTP  # POST の Referer（段階 5 のイベントは職員スケジュールの画面）
 
     def __init__(self, *, sleep=time.sleep, clock=time.monotonic):
         self.conn = None
@@ -123,7 +124,7 @@ class Transport:
         headers = {}
         if method.upper() == "POST":
             headers["Content-Type"] = "application/x-www-form-urlencoded; charset=UTF-8"
-            headers["Referer"] = BASE + LISTP
+            headers["Referer"] = self.referer
             if kind == "ajax":
                 headers["X-Requested-With"] = "XMLHttpRequest"
         self._throttle()

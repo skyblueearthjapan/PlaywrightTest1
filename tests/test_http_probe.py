@@ -318,7 +318,7 @@ def test_form_serialize_rules():
     ("POST", "/kaipokebiz/servlet/ajaxservlet"),
     ("GET", "/bizhnc/monthlyShiftsList"),
     ("POST", "/bizhnc/visitingScheduleExport/exportCsv/"),
-    ("POST", "/bizhnc/staffScheduleDaily/initIndividualPopup/"),
+    ("POST", "/bizhnc/staffSchedule/initIndividualPopup/"),
     ("POST", "/bizhnc/monthlyShiftsList/deleteIndividualMonthlyShiftAssign"),
 ])
 def test_allowlist_accepts(method, path):
@@ -1166,9 +1166,12 @@ def test_add_copy_from_unknown_job_mapping_stops(tmp_path):
 def _week_html_fake():
     return ('<html><body><table id="weeklyShifts"><tr><th><a href="?day=20261208">8</a></th></tr></table>'
             '<table id="scheduleShifts"><tr staff-id="301"><th><span>A</span></th><td></td></tr></table>'
-            '<form id="initPopupIndividualAdd"><input type="hidden" name="serviceOfferYm" value="">'
-            '<input type="hidden" name="serviceOfferDay" value=""><input type="hidden" name="staffMemberInternalId" value="">'
-            '<input type="hidden" name="tokenValue" value="' + "t" * 40 + '"></form></body></html>')
+            '<form id="initPopupIndividualAdd"><input type="hidden" name="tokenValue" value="' + "t" * 40 + '">'
+            '<input type="hidden" name="type" value=""><input type="hidden" name="serviceDate" value="2026/12/08">'
+            '<input type="hidden" name="showPopupIndividual" value=""><input type="hidden" name="enforcementDay" value="">'
+            '<input type="hidden" name="serviceOfferYm" value=""><input type="hidden" name="staffMemberInternalId" value="">'
+            '<input type="hidden" name="currentDate" value="2026/12/08"><input type="hidden" name="isShowPopup" value="0">'
+            '</form></body></html>')
 
 
 def _event_popup(act_date):
@@ -1190,9 +1193,10 @@ EVENT_STEP = {"op": "event_add", "date": "2026-12-08", "staff_id": "301", "start
               "title": "会議"}
 
 
-@pytest.mark.parametrize("act,reason", [("2026/12/07", "act_date_mismatch"), ("xx", "act_date_unrecognized")])
+@pytest.mark.parametrize("act,reason", [("2026/12/07", "act_date_mismatch"), ("xx", "act_date_unrecognized"),
+                                        ("2026/12/08,2026/12/09,", "act_date_mismatch")])
 def test_event_add_act_date_mismatch_stops(tmp_path, act, reason):
-    kp = FakeKaipoke({"/bizhnc/staffScheduleDaily/initIndividualPopup/": _event_popup(act)})
+    kp = FakeKaipoke({"/bizhnc/staffSchedule/initIndividualPopup/": _event_popup(act)})
     p = _probe(kp, tmp_path)
     p._week_html = lambda d, t: _week_html_fake()
     assert hp.validate_step(EVENT_STEP) == []
@@ -1201,15 +1205,22 @@ def test_event_add_act_date_mismatch_stops(tmp_path, act, reason):
     assert e.value.reason == reason
 
 
-@pytest.mark.parametrize("act", ["2026/12/08", "2026-12-08", "20261208"])
+@pytest.mark.parametrize("act", ["2026/12/08", "2026-12-08", "20261208", "2026/12/08,"])
 def test_event_add_act_date_ok(tmp_path, act):
-    kp = FakeKaipoke({"/bizhnc/staffScheduleDaily/initIndividualPopup/": _event_popup(act)})
+    kp = FakeKaipoke({"/bizhnc/staffSchedule/initIndividualPopup/": _event_popup(act)})
     p = _probe(kp, tmp_path)
     p._week_html = lambda d, t: _week_html_fake()
     res = p.run_step(0, EVENT_STEP)
     assert res["verdict"] == "check_ok_stopped_before_write"
     body = dict(json.loads((tmp_path / "s00_event_add_body_final.json").read_text(encoding="utf-8")))
     assert body["popupIndividualStartHour"] == "13" and body["popupIndividualName"] == "会議"
+    from urllib.parse import parse_qsl
+    (init,) = [dict(parse_qsl(c[2])) for c in kp.calls if c[1] == "/bizhnc/staffSchedule/initIndividualPopup/"]
+    # 12/5 の観察の本文：画面が入れる欄だけ替え、serviceDate・currentDate は週の画面の値のまま
+    assert {k: init[k] for k in ("showPopupIndividual", "type", "enforcementDay", "serviceOfferYm",
+                                 "staffMemberInternalId", "isShowPopup", "serviceDate", "currentDate")} == {
+        "showPopupIndividual": "1", "type": "0", "enforcementDay": "8", "serviceOfferYm": "202612",
+        "staffMemberInternalId": "301", "isShowPopup": "1", "serviceDate": "2026/12/08", "currentDate": "2026/12/08"}
 
 
 def test_event_add_post_write_week_failure_is_unknown(tmp_path, capsys):
@@ -1220,7 +1231,7 @@ def test_event_add_post_write_week_failure_is_unknown(tmp_path, capsys):
         if len(calls) > 1:
             raise hp.StopProbe("week_not_target", [])
         return _week_html_fake()
-    routes = {"/bizhnc/staffScheduleDaily/initIndividualPopup/": _event_popup("2026/12/08"),
+    routes = {"/bizhnc/staffSchedule/initIndividualPopup/": _event_popup("2026/12/08"),
               "/bizhnc/staffSchedule/addIndividualMonthlyShiftAssign/":
                   '<input type="hidden" id="isErrorPopup" value="false">'}
     p = _probe(FakeKaipoke(routes), tmp_path, cli_commit=True)
