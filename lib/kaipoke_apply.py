@@ -136,6 +136,9 @@ _JOB_LABEL_KEYS = ("name", "text", "label", "jobDivisionName", "nameJobDivision"
 
 MEDICAL_INS = "88"  # 窓・一覧の保険の区分（医療）
 CARE_INS = "01"     # 介護（仕様 §2-2 の insuranceDivision。一覧の onclick の値は未観察：O-G1）
+# 2・3 人の行を消すときの ajaxCheckHasRelationHelpers の確認の文（result 1）。12/5 の O-D1a・O-D1b の画面の確認
+# 「…複数の職員が登録されています。削除すると該当の職員以外の職員の予定も削除されます。よろしいですか？」の一部
+_MULTI_STAFF_WARNING = "複数の職員が登録されています"
 
 # 実地で確かめた形か（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md §2・§6）。False の間は、旗が http
 # でもその行を RPA に回す。観察（読むだけ）と立ち会いの書き込みの試しが済んだら True にする。
@@ -925,21 +928,32 @@ def _verify_add(t, html, ym, uid, day, start, end, staff, want_job, estimates, b
 def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff2_name="", *, three=False,
               care=False):
     """予定を 1 件消す（http_probe.step_delete の写し）。two（段階 6）は 2 名訪問の行（窓の 2 人目を確かめる）。
-    three（F）は職員 3 のいる行も、care（G）は介護保険の行も消す"""
+    three（F）は職員 3 のいる行も、care（G）は介護保険の行も消す。
+    ajaxCheckHasRelationHelpers は、1 人の行は result 0、2・3 人の行（窓の職員 2・3 がいる）は result 1
+    （「複数の職員が登録されています。削除すると…」の確認。12/5 の O-D1a・O-D1b、画面と RPA は OK で進む）だけを
+    通す。ほかの返りは何も書かずに RPA へ回す。送った後は、その明細が消え、同じ日のほかの明細がそのまま
+    残っていることを一覧で確かめる（2 人目の職員の側の予定は、同じ明細なので一緒に消える＝画面の確認どおり。
+    2 人目の職員の一覧は読まない）"""
     html = t.load_list(ym, uid)
     entries = _plan_entries(html, ym, uid)
     target, why = _find(entries, day, start, end, staff_name)
     if target is None:
         return _out("fail", "entry_not_found", why or "", why=why)
     before_day = _day_count(entries, day)
+    before_ids = {r["id_detail"] for r in kp.rows_on_day(
+        [r for r in kp.parse_list_rows(html) if r["ym"] == ym and r["user_id"] == uid], "01", day)}
     row = target["row"]
     R, M, cur, lday, raw = _open_checked(t, target, start, end, two=two, staff2_names=(staff2_name,), three=three,
                                          care=care)
     idd = row["id_detail"]
+    multi = raw["chargeStaff2Id"] != "-999" or raw["chargeStaff3Id"] != "-999"
     rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(day))],
                       what="ajaxCheckHasRelationHelpers")
-    if not isinstance(rel, dict) or kp.js_val(rel.get("result")) != "0":
-        raise _Fail("delete_not_accepted", "has_relation_helpers")
+    got_rel = kp.js_val(rel.get("result")) if isinstance(rel, dict) else None
+    rel_msg = str(rel.get("message") or "") if isinstance(rel, dict) else ""
+    if got_rel != ("1" if multi else "0") or (multi and rel_msg and _MULTI_STAFF_WARNING not in rel_msg):
+        # 観察していない返り（1 人の行の 1・2 人の行の 0・ほかの文の確認など）は推し量らずに RPA へ回す
+        raise _Unsupported(f"has_relation_helpers_unexpected:{got_rel}")
     body = t.edit_base_body(row, R, M)
     chk = t.ajax_json(LISTP + "checkDeleteMonthlyShiftsFromPopup/", body, what="checkDeleteMonthlyShiftsFromPopup")
     if not isinstance(chk, dict) or chk.get("result") is not False:
@@ -960,6 +974,9 @@ def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff
             return "row_still_present"
         if len(after) != before_day - 1:
             return f"day_count_mismatch:{before_day}->{len(after)}"
+        lost = before_ids - {idd} - {r["id_detail"] for r in after}
+        if lost:
+            return f"other_rows_lost:{','.join(sorted(lost))}"
         return None
     why = _post_write(t, write)
     return _out("unknown", message=why) if why else _out("done")
@@ -1033,9 +1050,10 @@ def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
         if (now["start"], now["end"], now["staff1_id"]) != (s0, e0, cur["staff1_id"]):
             return "after_values_mismatch"
         problems = []
-        if now["insurance"] != "88":
+        if now["insurance"] != cur["insurance"]:
             problems.append("insurance")
-        if [kp.js_val((d or {}).get("estimationSelected")) for d in j["result"].get("estimationDtoList") or []]                 != est_before:
+        est_after = [kp.js_val((d or {}).get("estimationSelected")) for d in j["result"].get("estimationDtoList") or []]
+        if est_after != est_before:
             problems.append("estimates")
         if problems:
             return f"after_move_mismatch:{','.join(problems)}"

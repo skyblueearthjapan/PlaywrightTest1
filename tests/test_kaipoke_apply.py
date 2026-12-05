@@ -1084,17 +1084,66 @@ def test_two_staff_staff2_after_write_mismatch_is_unknown(tmp_path):
     assert d["status"] == "error" and "staff2_job_division_after_write" in d["message"]
 
 
+# 2・3 人の行を消すときの ajaxCheckHasRelationHelpers の返り（12/5 の O-D1a・O-D1b は result 1 と確認の文）
+REL_MULTI = {"result": 1, "message": "この予定には複数の職員が登録されています。削除すると該当の職員以外の職員の予定も"
+                                     "削除されます。よろしいですか？"}
+
+
+def two_del_routes(**over):
+    r = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2()], REL: REL_MULTI})
+    r.update(over)
+    return r
+
+
 def test_two_staff_delete(tmp_path):
-    routes = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2()]})
-    kpk = FakeKaipoke(dict(routes))
+    kpk = FakeKaipoke(two_del_routes())
     res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")], dry_run=True)
     assert res["details"][0]["status"] == "success" and paths(kpk)[-1] == CHK
     body = sent(kpk, CHK)[0]
     assert (body["chargeStaff2Id1"], body["chargeStaff2AccompanyFlag1"]) == ("202", "true")
-    routes = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2()]})
-    kpk = FakeKaipoke(routes)
+    kpk = FakeKaipoke(two_del_routes())
     res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")])
     assert res["details"][0]["status"] == "success" and len(sent(kpk, DELL)) == 1
+    assert sent(kpk, REL) == [{"idMonthlyDetails": "5001", "daySelected": "5"}]
+
+
+@pytest.mark.parametrize("rel", [{"result": 1}, {"result": "1", "message": ""}, REL_MULTI])
+def test_two_staff_delete_accepts_relation_check_1(tmp_path, rel):
+    kpk = FakeKaipoke(two_del_routes(**{REL: rel}))
+    res, rpa, _ = run(tmp_path, kpk, [two_corr(action="delete")])
+    assert res["details"][0]["status"] == "success" and len(sent(kpk, DELL)) == 1 and not rpa.calls
+
+
+@pytest.mark.parametrize("rel", [{"result": 0, "message": ""}, {"result": 2, "message": "x"}, {"message": "x"},
+                                 {"result": 1, "message": "ほかの確認の文"}])
+def test_two_staff_delete_relation_check_other_is_rerouted_before_write(tmp_path, rel):
+    kpk = FakeKaipoke(two_del_routes(**{REL: rel}))
+    res, rpa, _ = run(tmp_path, kpk, [two_corr(action="delete")])
+    assert CHK not in paths(kpk) and DELL not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: has_relation_helpers_unexpected")
+
+
+@pytest.mark.parametrize("rel", [{"result": 1, "message": ""}, REL_MULTI, {"result": 2}, {"message": ""}])
+def test_single_staff_delete_relation_check_other_than_0_is_rerouted_before_write(tmp_path, rel):
+    kpk = FakeKaipoke(dict(del_routes(), **{REL: rel}))
+    res, rpa, _ = run(tmp_path, kpk, [corr(action="delete")])
+    assert CHK not in paths(kpk) and DELL not in paths(kpk) and len(rpa.calls) == 1
+    assert res["details"][0]["message"].startswith("rerouted_to_rpa: has_relation_helpers_unexpected")
+
+
+def test_two_staff_delete_other_row_lost_is_not_verified(tmp_path):
+    """消した明細のほかに、同じ日の別の明細まで一覧から消えたら書いた結果を確かめられない（人が見る）"""
+    before = page_html([plan_row("5001", 5, "09:00 ～ 09:35", staff=("201", "202")),
+                        plan_row("5009", 5, "13:00 ～ 13:35")])
+    after_ok = page_html([plan_row("5009", 5, "13:00 ～ 13:35")], token="d" * 40)
+    after_swapped = page_html([plan_row("5010", 5, "13:00 ～ 13:35")], token="d" * 40)  # 数は合うが 5009 が無い
+    kpk = FakeKaipoke(two_del_routes(**{ENTRY: before, SEARCH: [before], DELL: after_ok}))
+    res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")])
+    assert res["details"][0]["status"] == "success"
+    kpk = FakeKaipoke(two_del_routes(**{ENTRY: before, SEARCH: [before], DELL: after_swapped}))
+    res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")])
+    d = res["details"][0]
+    assert (d["status"], d["reason"]) == ("error", "delete_not_verified") and "other_rows_lost:5009" in d["message"]
 
 
 # -----------------------------------------------------------------------------

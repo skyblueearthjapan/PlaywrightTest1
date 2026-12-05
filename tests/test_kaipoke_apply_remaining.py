@@ -22,8 +22,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 import lib.kaipoke_apply as kap  # noqa: E402
 import lib.kaipoke_session as ks  # noqa: E402
 from tests.test_kaipoke_apply import (  # noqa: E402,F401
-    ALL_HTTP, BEFORE, CHK, DELL, DH, EDIT, ENTRY, REGIS, REL, SEARCH, TWO_BEFORE, VALIDATE, _env, add_corr,
-    add_routes, corr, del_routes, ej, ej2, edit_routes, grade_corr, paths, plan_row, run, sent, two_corr, two_routes)
+    ALL_HTTP, BEFORE, CHK, DELL, DH, EDIT, ENTRY, REGIS, REL, REL_MULTI, SEARCH, TWO_BEFORE, VALIDATE, _env,
+    add_corr, add_routes, corr, del_routes, ej, ej2, edit_routes, grade_corr, paths, plan_row, run, sent, two_corr,
+    two_routes)
 from tests.test_kaipoke_actual import page_html  # noqa: E402
 
 NEW_OPS = ("apply_two_staff_change", "apply_two_staff_add", "apply_psychiatric_30min", "apply_three_staff",
@@ -357,7 +358,7 @@ def dc_two_routes(**over):
     r[ENTRY] = TWO_BEFORE
     r[SEARCH] = [TWO_BEFORE, TWO_BEFORE, after_add]  # はじめは足す前の確かめ
     r[EDIT] = [ej2()] + r[EDIT] + [ej2()]
-    r.update({REL: {"result": 0}, CHK: {"result": False, "msg": []}, DELL: after_del})
+    r.update({REL: REL_MULTI, CHK: {"result": False, "msg": []}, DELL: after_del})
     r.update(over)
     return r
 
@@ -531,7 +532,7 @@ def test_grade_change_two_person_row_deletes_then_adds_two(tmp_path, monkeypatch
     r[ENTRY] = TWO_BEFORE
     r[SEARCH] = [TWO_BEFORE, empty, empty]
     r[EDIT] = [ej2(est=("02", "01", "01"))] + r[EDIT]
-    r.update({REL: {"result": 0}, CHK: {"result": False, "msg": []}, DELL: empty})
+    r.update({REL: REL_MULTI, CHK: {"result": False, "msg": []}, DELL: empty})
     kpk = FakeKaipoke(r)
     res, _, _ = run(tmp_path, kpk, [GRADE_TWO])
     d = res["details"][0]
@@ -582,7 +583,8 @@ def test_three_person_row_flag_rpa_still_reroutes(tmp_path, monkeypatch):
 def test_three_person_row_delete(tmp_path, monkeypatch):
     observe(monkeypatch, "three_staff")
     from tests.test_http_probe import FakeKaipoke
-    routes = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2(staff3="204")]})
+    routes = dict(del_routes(), **{ENTRY: TWO_BEFORE, SEARCH: [TWO_BEFORE], EDIT: [ej2(staff3="204")],
+                                   REL: REL_MULTI})
     kpk = FakeKaipoke(routes)
     res, _, _ = run(tmp_path, kpk, [two_corr(action="delete")])
     assert res["details"][0]["status"] == "success" and sent(kpk, DELL)[0]["chargeStaff3Id1"] == "204"
