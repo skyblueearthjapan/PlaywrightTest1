@@ -483,7 +483,8 @@ def api_expand():
     try:
         apply_request_credentials(data)  # C-3: アプリ内設定の認証情報を反映
         month = data["month"]
-        async_mode = bool(data.get("async", False))
+        # 文字列の "false" などを async と取り違えないよう、真偽値の true だけを async とする
+        async_mode = data.get("async") is True
         job_id = str(data.get("job_id") or "") or None
 
         clear_stop()  # 非常停止フラグをクリア
@@ -496,30 +497,34 @@ def api_expand():
                           user_ids=[str(u) for u in user_ids] if user_ids is not None else None,
                           limit=limit, log=add_log)
 
-        if async_mode:
-            # スレッド起動前に store を初期化する（起動直後のポーリングが前回の結果を拾わないように）
-            with job_state_lock:
-                expand_result_store = {"result": None, "completed_at": None, "error": None,
-                                       "job_id": job_id, "month": month}
+        # 走らせる前に store を初期化する（同期・async とも。/result が前回の結果を返さないように）
+        with job_state_lock:
+            expand_result_store = {"result": None, "completed_at": None, "error": None,
+                                   "job_id": job_id, "month": month}
 
+        if async_mode:
             def run_expand_async():
                 global current_task, expand_result_store
+                # BaseException（SystemExit など）でも store を置き、current_task を必ず空ける
+                stored = {"result": None, "error": "expand_interrupted（展開が途中で止まりました）"}
                 try:
-                    res = expand_with_engine(run_expand, **run_kwargs)
-                    add_log(f"expand 完了: { {k: v for k, v in res.items() if k != 'users'} }")
-                    stored = {"result": res, "error": None}
-                except ExpandRefused as e:
-                    add_log(f"expand 断り: {e.reason}")
-                    stored = {"result": None, "error": str(e)}
-                except Exception as e:
-                    add_log(f"expand エラー: {e}")
-                    print(f"エラー: {e}")
-                    stored = {"result": None, "error": str(e)}
-                # 結果を置いてから空ける（間のポーリングが no_result を見ないように）
-                with job_state_lock:
-                    expand_result_store = {**stored, "completed_at": datetime.now().isoformat(),
-                                           "job_id": job_id, "month": month}
-                    current_task = {"running": False, "command": None, "started_at": None}
+                    try:
+                        res = expand_with_engine(run_expand, **run_kwargs)
+                        add_log(f"expand 完了: { {k: v for k, v in res.items() if k != 'users'} }")
+                        stored = {"result": res, "error": None}
+                    except ExpandRefused as e:
+                        add_log(f"expand 断り: {e.reason}")
+                        stored = {"result": None, "error": str(e)}
+                    except Exception as e:
+                        add_log(f"expand エラー: {e}")
+                        print(f"エラー: {e}")
+                        stored = {"result": None, "error": str(e)}
+                finally:
+                    # 結果を置いてから空ける（間のポーリングが no_result を見ないように）
+                    with job_state_lock:
+                        expand_result_store = {**stored, "completed_at": datetime.now().isoformat(),
+                                               "job_id": job_id, "month": month}
+                        current_task = {"running": False, "command": None, "started_at": None}
 
             threading.Thread(target=run_expand_async, daemon=True).start()
             thread_started = True
@@ -532,7 +537,19 @@ def api_expand():
                 "message": "展開を開始しました。/api/expand/result でポーリングしてください。",
             })
 
-        result = expand_with_engine(run_expand, **run_kwargs)
+        try:
+            result = expand_with_engine(run_expand, **run_kwargs)
+        except BaseException as e:
+            # 同期で走らせた結果も /result に置く（前の async の結果を返さないように）
+            with job_state_lock:
+                expand_result_store = {"result": None, "error": str(e) or type(e).__name__,
+                                       "completed_at": datetime.now().isoformat(),
+                                       "job_id": job_id, "month": month}
+            raise
+        with job_state_lock:
+            expand_result_store = {"result": result, "error": None,
+                                   "completed_at": datetime.now().isoformat(),
+                                   "job_id": job_id, "month": month}
 
         # 記録に利用者のお名前（users[]）は書かない
         add_log(f"expand 完了: { {k: v for k, v in result.items() if k != 'users'} }")

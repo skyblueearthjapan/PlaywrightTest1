@@ -132,3 +132,53 @@ def test_expand_result_before_any_run_is_no_result(client, monkeypatch):
     monkeypatch.setattr(api_server, "expand_result_store",
                         {"result": None, "completed_at": None, "error": None, "job_id": None, "month": None})
     assert get_result(client).get_json()["status"] == "no_result"
+
+
+# ---- レビュー指摘（12/5）：async の判定・スレッドの後始末・同期の結果も /result へ ----
+
+@pytest.mark.parametrize("flag", ["false", "true", 1, "yes"])
+def test_expand_async_only_when_true_boolean(client, flag):
+    r = post(client, {"month": "2027-01", "async": flag})
+    body = r.get_json()
+    assert r.status_code == 200 and "result" in body and body.get("status") != "started"
+    assert api_server.current_task["running"] is False
+
+
+def test_expand_async_releases_task_on_base_exception(client, monkeypatch):
+    def die(run_expand, **kw):
+        raise SystemExit("止まった")
+
+    monkeypatch.setattr(kx, "expand_with_engine", die)
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    r = post(client, {"month": "2027-01", "async": True, "job_id": "j-3"})
+    assert r.status_code == 200
+    _wait_idle()
+    res = get_result(client).get_json()
+    assert res["status"] == "failed" and res["job_id"] == "j-3"
+    assert "expand_interrupted" in res["error"]
+
+
+def test_expand_sync_replaces_previous_async_result(client, monkeypatch):
+    monkeypatch.setattr(api_server, "expand_result_store",
+                        {"result": {"old": True}, "completed_at": "x", "error": None,
+                         "job_id": "old-job", "month": "2027-02"})
+    r = post(client, {"month": "2027-01", "job_id": "j-4"})
+    assert r.status_code == 200
+    res = get_result(client).get_json()
+    assert res["status"] == "completed" and res["job_id"] == "j-4" and res["month"] == "2027-01"
+    assert res["result"] == {"ok": True}
+
+
+def test_expand_sync_failure_replaces_previous_result(client, monkeypatch):
+    monkeypatch.setattr(api_server, "expand_result_store",
+                        {"result": {"old": True}, "completed_at": "x", "error": None,
+                         "job_id": "old-job", "month": "2027-02"})
+
+    def boom(run_expand, **kw):
+        raise RuntimeError("つながりません")
+
+    monkeypatch.setattr(kx, "expand_with_engine", boom)
+    r = post(client, {"month": "2027-01"})
+    assert r.status_code == 500
+    res = get_result(client).get_json()
+    assert res["status"] == "failed" and res["job_id"] is None and "つながりません" in res["error"]
