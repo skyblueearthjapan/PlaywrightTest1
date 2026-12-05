@@ -1,7 +1,7 @@
 {
  "date": "2026-12-05",
  "how": "PO's logged-in Chrome on IMMB01, own background tab via CDP (tools/observe_cdp.js). Fetch interception on the tab before any navigation; allow-list = GET + read-only POSTs; every regisMonthlyShiftsFromPopup was failed (BlockedByClient). See blocked_requests.json.",
- "target_window": "2026-12-21 .. 2027-01-31 (plan CSV: 215 rows in 12/21-12/31 + 3 rows in Jan; medical 216/216; staff2 0; staff3 0; care insurance 0)",
+ "target_window": "2026-12-21 .. 2027-01-31 (plan CSV: 213 rows in 12/21-12/31 + 3 rows in Jan; medical 216/216; staff2 0; staff3 0; care insurance 0)",
  "O-A1": {
   "row": "user 11801866 / detail 808503171 / 2026-12-28 09:30-10:05 / staff1 4592005 job 07 / psychiatric 02-01-03",
   "doEditPopup.monthly.lsActDateDto[0]_keys": ["enforcementDay", "enforcementDayFull", "chargeStaff1Id", "chargeStaff1JobDivision", "chargeStaff2AccompanyFlag", "chargeStaff3AccompanyFlag", "listDuplicateColor", "listCareHelper"],
