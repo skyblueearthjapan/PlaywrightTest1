@@ -6,7 +6,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest  # noqa: E402
 
+import datetime as _dt  # noqa: E402
+
 import api_server  # noqa: E402
+import lib.kaipoke_expand as kx  # noqa: E402
+from lib.kaipoke_session import JST  # noqa: E402
+
+NOW = _dt.datetime(2026, 12, 5, 10, 0, tzinfo=JST)
 
 
 @pytest.fixture
@@ -14,6 +20,8 @@ def client(monkeypatch):
     calls = []
     monkeypatch.setattr(api_server, "run_expand", lambda **kw: calls.append(kw) or {"ok": True})
     monkeypatch.setattr(api_server, "apply_request_credentials", lambda data: None)
+    real_check = kx.check_month
+    monkeypatch.setattr(kx, "check_month", lambda month, **kw: real_check(month, **{**kw, "now": NOW}))
     api_server.app.config["TESTING"] = True
     c = api_server.app.test_client()
     c.calls = calls
@@ -40,9 +48,9 @@ def test_expand_refuses_before_running(client, body):
 
 
 def test_expand_runs_with_month(client):
-    r = post(client, {"month": "2026-12", "dryRun": False})
+    r = post(client, {"month": "2027-01", "dryRun": False})
     assert r.status_code == 200 and r.get_json()["success"] is True
-    assert client.calls == [{"month": "2026-12", "headless": False}]
+    assert client.calls == [{"month": "2027-01", "headless": False}]
 
 
 def test_old_gas_run_endpoint_is_closed(client, monkeypatch):

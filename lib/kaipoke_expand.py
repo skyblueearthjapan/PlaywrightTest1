@@ -20,13 +20,16 @@ commands/expand.run_expand のまま）。
     問いが返った・展開した後に予定の行が 0 件、のどれも「書いたか分からない」（unknown）にして全体を止める。
 
 決まり
-  - mode="skip_existing"（既定）：上書きを問われたら 2 回目を送らない（exists）。問われずに展開されたら new。
-    問われた後に一覧を読み直し、予定の行の数が 1 回目の前と違えば unknown（問いの前に書いていた疑い）。
+  - mode="skip_existing"（既定）：その月に予定の行がもうある利用者には 1 回目も送らない（exists・rows_present）。
+    行が無いのに上書きを問われたら 2 回目を送らない（exists）。問われずに展開されたら new。
+    問われた後に一覧を読み直し、予定の行（日・開始・終了・職員・サービス）が 1 回目の前と違えば unknown。
   - mode="overwrite"：問われたら 2 回目を送る（overwritten）。今の RPA と同じ動き。
+  - 行がある月で、1 回目が問われずに展開されたら unknown（上書きか足し込みか分からない）。
   - 書き込みは流し直さない。1 件でも unknown なら残りは送らない。送る前の通信の失敗が 2 件続いたら止める。
-  - 月の守り：いまの月と過ぎた月は allow_past=True のときだけ。いまの月＋3 か月より先と、画面の月の選びに
-    無い月は断る（どちらも送る前）。
+  - 月の守り（12/5 PO）：来月〜いまの月＋3 か月だけ。いまの月と過ぎた月、その先と、画面の月の選びに
+    無い月は断る（どれも送る前）。/api/expand では RPA の道にも同じ守りを掛ける。allow_past は試験の中だけ。
   - 利用者の順は今の RPA と同じ「次へ」（td.linkNextUser a の changeUserFromPopupList(ID)）をたどる。
+    始めは利用者の選びの先頭（共有の接続が前に開いていた利用者ではない）。たどらなかった利用者は not_visited。
     user_ids を渡したときは、その順で（画面の利用者の選びに無い ID は送らずに failed）。
   - 一覧の入口（GET）は接続の画面（page）で開く。context.request で送るのは一覧の読み取りと展開だけ
     （kp._ALLOWED_EXPAND）。
@@ -86,7 +89,7 @@ def check_month(month: str, *, allow_past: bool = False, now: _dt.datetime | Non
         raise ExpandRefused("month_required", "month は YYYY-MM で指定してください")
     cur = (now or _dt.datetime.now(JST)).astimezone(JST).strftime("%Y-%m")
     if month <= cur and not allow_past:
-        raise ExpandRefused("month_not_future", f"{month} はいまの月か過ぎた月です（allow_past で許す）")
+        raise ExpandRefused("month_not_future", f"{month} はいまの月か過ぎた月です（展開は来月から）")
     if month > _add_months(cur, MONTHS_AHEAD_MAX):
         raise ExpandRefused("month_beyond_selectable", f"{month} は選べる月（いまの月＋{MONTHS_AHEAD_MAX} か月）より先です")
 
@@ -214,23 +217,38 @@ def _rows_now(t: ExpandTransport, ym: str, uid: str) -> int:
     return len(kap._plan_entries(t.load_list(ym, uid), ym, uid))
 
 
+def plan_keys(html: str, ym: str, uid: str) -> list:
+    """予定の行の中身（日・開始・終了・職員・サービス）を並べたもの。前後で同じ行がそろっているかを比べる"""
+    return sorted((e["row"]["day"] or 0, e["start"], e["end"], tuple(e["staff_all"]), e.get("service", ""))
+                  for e in kap._plan_entries(html, ym, uid))
+
+
 def expand_user_op(t: ExpandTransport, ym: str, uid: str, mode: str) -> dict:
     """1 人の展開（1 回の job.call）。返りは kap._out の形：o は new・overwritten・exists・skipped・fail・unknown"""
-    info = page_info(t.load_list(ym, uid))
+    html0 = t.load_list(ym, uid)
+    info = page_info(html0)
     base = {"rows_before": info["plan_rows"], "next_user_id": info["next_user_id"]}
     if info["button"] != "enabled":
         return kap._out("skipped", "no_pattern", f"button_{info['button']}", **base)
     if info["confirm"]:
         raise kp.PopupStop("confirm_before_send")
+    if mode != "overwrite" and info["plan_rows"] > 0:
+        # 予定の行がもうある月は、1 回目も送らない（問いが出ずに上書き・足し込みされるのを避ける）
+        return kap._out("exists", "rows_present", **base)
+    keys_before = plan_keys(html0, ym, uid)
     body = deploy_body(info, ym, uid, first=True)
     try:
         html = t.request("POST", DEPLOY_PATH, pairs=body, kind="page", write=True, what="doDeployWeeklyShiftAssign")
         kind, info1 = classify_response(html, ym, uid)
+        if kind == "done" and base["rows_before"] > 0:
+            # 行がある月なのに問われずに展開された：上書きか足し込みか分からない
+            return kap._out("unknown", message="done_without_confirm_on_existing_rows", **base)
         if kind == "confirm":
             if mode != "overwrite":
                 t.adopt(html)
-                after = _rows_now(t, ym, uid)
-                if after != base["rows_before"]:
+                after_html = t.load_list(ym, uid)
+                after, keys_after = len(kap._plan_entries(after_html, ym, uid)), plan_keys(after_html, ym, uid)
+                if keys_after != keys_before:
                     return kap._out("unknown", message=f"rows_changed_without_confirm:{base['rows_before']}->{after}",
                                     **base, rows_after=after)
                 return kap._out("exists", **base, rows_after=after)
@@ -259,7 +277,7 @@ def expand_user_op(t: ExpandTransport, ym: str, uid: str, mode: str) -> dict:
 def entry_op(t: ExpandTransport) -> dict:
     html = t.load_entry()
     info = page_info(html)
-    return {"months": info["months"], "users": kp.parse_user_options(html), "start_user_id": info["user_id"]}
+    return {"months": info["months"], "users": kp.parse_user_options(html)}
 
 
 # =============================================================================
@@ -329,7 +347,8 @@ def _run(month, mode, user_ids, limit, sess, log, sleep, clock):
         f"{'利用者' + str(len(user_ids)) + '名を指定' if user_ids else '先頭から' + str(limit or MAX_USERS) + '名まで'}")
 
     queue = list(user_ids) if user_ids else None
-    uid = None if queue is not None else (entry["start_user_id"] or (entry["users"][0]["id"] if entry["users"] else None))
+    # 全員のときは、共有の接続が前に開いていた利用者ではなく、利用者の選びの先頭から始める
+    uid = None if queue is not None else (entry["users"][0]["id"] if entry["users"] else None)
     seen, stop, failures, index = set(), None, 0, 0
     cap = len(queue) if queue is not None else min(limit or MAX_USERS, MAX_USERS)
 
@@ -360,6 +379,8 @@ def _run(month, mode, user_ids, limit, sess, log, sleep, clock):
             e["reason"] = out["reason"] or ("write_unverified" if out["o"] == "unknown" else "not_sent")
             if out["message"]:
                 e["message"] = out["message"] + (f"（{ka.UNKNOWN_ADVICE}）" if out["o"] == "unknown" else "")
+        elif out["o"] == "exists" and out["reason"]:
+            e["reason"] = out["reason"]
         _record(result, e)
         log(f"expand(http): [{index}] {e['status']} {e.get('reason') or ''}")
         if sig in ("unknown", "timeout"):
@@ -386,6 +407,9 @@ def _run(month, mode, user_ids, limit, sess, log, sleep, clock):
             result["stop_reason"] = stop
     if queue is None and index >= cap and uid and uid not in seen and not stop:
         result["limit_reached"] = True
+    if queue is None:
+        # 利用者の選びにあって、たどらなかった利用者（「次へ」の鎖から外れた・上限・止めた）
+        result["not_visited"] = [u["id"] for u in entry["users"] if u["id"] not in seen]
     result["execution_time_sec"] = round(time.time() - start_ts, 1)
     result["completed_at"] = _dt.datetime.now().isoformat()
     log(f"expand(http): 完了 new={result['details']['new']} overwritten={result['details']['overwritten']} "
@@ -399,10 +423,12 @@ def _run(month, mode, user_ids, limit, sess, log, sleep, clock):
 # =============================================================================
 
 def expand_with_engine(rpa_run, *, month: str, headless: bool, mode: str | None = None, user_ids=None,
-                       limit: int | None = None, allow_past: bool = False, log=print, engine: str | None = None,
+                       limit: int | None = None, log=print, engine: str | None = None,
                        session=None, now=None) -> dict:
     """engine.expand が "http" なら直接の送信で。"rpa"（既定）なら rpa_run を今のまま呼ぶ（RPA は残り（上書き）しか
-    できないので、mode="skip_existing" を明示されたら断る）。書き込みなので、http の失敗で RPA に戻さない"""
+    できないので、mode="skip_existing" を明示されたら断る）。書き込みなので、http の失敗で RPA に戻さない。
+    月はどちらの道でも、来月〜いまの月＋3 か月だけ（12/5 PO：いまの月と過ぎた月は展開しない）"""
+    check_month(month, now=now)
     engine = engine or get_engine("expand")
     if engine != "http":
         if mode not in (None, "overwrite"):
@@ -413,5 +439,5 @@ def expand_with_engine(rpa_run, *, month: str, headless: bool, mode: str | None 
         if limit is not None:
             kw["max_users"] = limit
         return rpa_run(**kw)
-    return run_expand_http(month, mode=mode or DEFAULT_MODE, user_ids=user_ids, limit=limit, allow_past=allow_past,
+    return run_expand_http(month, mode=mode or DEFAULT_MODE, user_ids=user_ids, limit=limit,
                            session=session, log=log, now=now)

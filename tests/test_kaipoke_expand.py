@@ -174,12 +174,31 @@ def test_new_month_deploys_once_with_is_reset_1():
     assert "stopped" not in res
 
 
+def test_skip_existing_with_rows_sends_nothing():
+    kpk = Kpk(users({"101": (4, 4, True), "102": (2, 0, False)}))
+    res, _ = run(kpk, user_ids=["101", "102"], mode="skip_existing")
+    u = res["users"][0]
+    assert (u["status"], u["reason"], u["rows_before"]) == ("exists", "rows_present", 4)
+    assert res["exists"] == 1 and res["success"] == 1
+    assert [d["userId"] for d in kpk.sent(DEPLOY)] == ["102"]
+    assert "stopped" not in res
+
+
 def test_skip_existing_does_not_send_second_post():
-    kpk = Kpk(users({"101": (4, 4, True)}))
+    kpk = Kpk(users({"101": (4, 0, True)}))  # 行は無いが、割当はある（問いが返る）
     res, _ = run(kpk, user_ids=["101"], mode="skip_existing")
     assert res["users"][0]["status"] == "exists" and res["exists"] == 1 and res["success"] == 0
+    assert "reason" not in res["users"][0]
     assert len(kpk.sent(DEPLOY)) == 1
     assert "stopped" not in res
+
+
+def test_done_without_question_on_existing_rows_is_unknown_and_stops():
+    kpk = Kpk(users({"101": (4, 4, False), "102": (2, 0, False)}))  # 行があるのに問われずに展開された
+    res, _ = run(kpk, user_ids=["101", "102"], mode="overwrite")
+    assert [u["status"] for u in res["users"]] == ["unknown", "not_attempted"]
+    assert "done_without_confirm_on_existing_rows" in res["users"][0]["message"]
+    assert res["stop_reason"] == "write_unverified" and len(kpk.sent(DEPLOY)) == 1
 
 
 def test_overwrite_sends_the_returned_form_as_is():
@@ -212,19 +231,39 @@ def test_no_pattern_is_skipped_without_sending(disabled):
 # 利用者のたどり方
 # -----------------------------------------------------------------------------
 
-def test_walks_next_links_from_entry_user_up_to_limit():
-    kpk = Kpk(users({"101": (2, 0, False), "102": (2, 0, False), "103": (2, 0, False)}), order=["103", "101", "102"])
+def test_walks_next_links_from_first_select_user_up_to_limit():
+    kpk = Kpk(users({"101": (2, 0, False), "102": (2, 0, False), "103": (2, 0, False)}), order=["101", "103", "102"])
     res, _ = run(kpk, limit=2)
-    assert [u["user_id"] for u in res["users"]] == ["103", "101"]
-    assert [d["userId"] for d in kpk.sent(DEPLOY)] == ["103", "101"]
-    assert res["limit_reached"] is True
+    assert [u["user_id"] for u in res["users"]] == ["101", "103"]
+    assert [d["userId"] for d in kpk.sent(DEPLOY)] == ["101", "103"]
+    assert res["limit_reached"] is True and res["not_visited"] == ["102"]
+
+
+def test_walk_starts_from_first_select_user_not_the_user_the_session_had_open():
+    kpk = Kpk(users({"101": (2, 0, False), "102": (2, 0, False), "103": (2, 0, False)}), entry_uid="103")
+    res, _ = run(kpk)
+    assert [u["user_id"] for u in res["users"]] == ["101", "102", "103"]
+    assert res["not_visited"] == []
+
+
+def test_walk_reports_select_users_off_the_next_chain_as_not_visited():
+    kpk = Kpk(users({"101": (2, 0, False), "102": (2, 0, False), "103": (2, 0, False)}), order=["101", "103"])
+    res, _ = run(kpk)
+    assert [u["user_id"] for u in res["users"]] == ["101", "103"]
+    assert res["not_visited"] == ["102"] and kpk.sent(DEPLOY)[-1]["userId"] == "103"
 
 
 def test_walks_to_the_last_user():
     kpk = Kpk(users({"101": (2, 0, False), "102": (0, 0, False)}))
     res, _ = run(kpk)
     assert [(u["user_id"], u["status"]) for u in res["users"]] == [("101", "success"), ("102", "skipped")]
-    assert "limit_reached" not in res
+    assert "limit_reached" not in res and res["not_visited"] == []
+
+
+def test_user_ids_run_has_no_not_visited():
+    kpk = Kpk(users({"101": (2, 0, False), "102": (2, 0, False)}))
+    res, _ = run(kpk, user_ids=["101"])
+    assert "not_visited" not in res
 
 
 def test_user_ids_in_given_order_and_unknown_id_is_not_sent():
@@ -309,11 +348,23 @@ def test_no_rows_after_deploy_is_unknown():
 
 
 def test_rows_changed_although_server_asked_is_unknown():
-    kpk = _two(users({"101": (4, 4, True)}))
-    kpk.overrides[(SEARCH, 2)] = list_html("101", users=["101"], rows=6, token="t99")
+    kpk = _two(users({"101": (4, 0, True)}))
+    kpk.overrides[(SEARCH, 2)] = list_html("101", users=["101"], rows=2, token="t99")
     res, _ = run(kpk, user_ids=["101"], mode="skip_existing")
-    assert res["users"][0]["status"] == "unknown" and "rows_changed_without_confirm:4->6" in res["users"][0]["message"]
-    assert len(kpk.sent(DEPLOY)) == 1
+    assert res["users"][0]["status"] == "unknown" and "rows_changed_without_confirm:0->2" in res["users"][0]["message"]
+    assert len(kpk.sent(DEPLOY)) == 1 and res["stop_reason"] == "write_unverified"
+
+
+def test_plan_keys_compare_contents_not_only_counts():
+    a = list_html("101", users=["101"], rows=2)
+    b = a.replace("職員1", "職員9")
+    c = a.replace("09:00 ～ 10:00", "10:00 ～ 11:00", 1)
+    d = a.replace('<div class="service-detail-area">', '<div class="service-detail-area">'
+                  '<span class="service-name">訪看I2</span>', 1)
+    keys = kx.plan_keys(a, YM, "101")
+    assert len(keys) == 2 and keys == kx.plan_keys(a, YM, "101")
+    for other in (b, c, d):
+        assert len(kx.plan_keys(other, YM, "101")) == 2 and kx.plan_keys(other, YM, "101") != keys
 
 
 def test_session_lost_before_send_relogs_and_sends_once():
@@ -496,16 +547,28 @@ def test_engine_op_expand_defaults_to_rpa_and_can_be_set():
 def test_with_engine_rpa_calls_run_expand_unchanged():
     calls = []
     rpa = lambda **kw: calls.append(kw) or {"ok": 1}  # noqa: E731
-    assert kx.expand_with_engine(rpa, month="2026-12", headless=False) == {"ok": 1}
-    kx.expand_with_engine(rpa, month="2027-02", headless=True, mode="overwrite", user_ids=["1", "2"], limit=10)
-    assert calls == [{"month": "2026-12", "headless": False},
+    assert kx.expand_with_engine(rpa, month="2027-01", headless=False, now=NOW) == {"ok": 1}
+    kx.expand_with_engine(rpa, month="2027-02", headless=True, mode="overwrite", user_ids=["1", "2"], limit=10,
+                          now=NOW)
+    assert calls == [{"month": "2027-01", "headless": False},
                      {"month": "2027-02", "headless": True, "user_ids": ["1", "2"], "max_users": 10}]
+
+
+@pytest.mark.parametrize("engine", ["rpa", "http"])
+@pytest.mark.parametrize("month, reason", [("2026-12", "month_not_future"), ("2026-11", "month_not_future"),
+                                           ("2027-04", "month_beyond_selectable")])
+def test_with_engine_month_guard_applies_to_both_engines(engine, month, reason, monkeypatch):
+    monkeypatch.setattr(kx, "run_expand_http", lambda *a, **k: pytest.fail("http を呼んだ"))
+    with pytest.raises(kx.ExpandRefused) as ei:
+        kx.expand_with_engine(lambda **kw: pytest.fail("RPA を呼んだ"), month=month, headless=True,
+                              engine=engine, now=NOW)
+    assert ei.value.reason == reason
 
 
 def test_with_engine_rpa_refuses_skip_existing():
     with pytest.raises(kx.ExpandRefused) as ei:
         kx.expand_with_engine(lambda **kw: pytest.fail("RPA を呼んだ"), month="2027-02", headless=True,
-                              mode="skip_existing")
+                              mode="skip_existing", now=NOW)
     assert ei.value.reason == "mode_not_supported_by_rpa"
 
 
@@ -514,15 +577,16 @@ def test_with_engine_http_does_not_fall_back_to_rpa(monkeypatch):
         raise ks.ConnectorError("login_failed")
     monkeypatch.setattr(kx, "run_expand_http", boom)
     with pytest.raises(ks.ConnectorError):
-        kx.expand_with_engine(lambda **kw: pytest.fail("RPA を呼んだ"), month=MONTH, headless=True, engine="http")
+        kx.expand_with_engine(lambda **kw: pytest.fail("RPA を呼んだ"), month=MONTH, headless=True, engine="http",
+                              now=NOW)
 
 
 def test_with_engine_http_default_mode_is_skip_existing(monkeypatch):
     got = {}
     monkeypatch.setattr(kx, "run_expand_http", lambda month, **kw: got.update(kw, month=month) or {"engine": "http"})
     ks.save_engine_config({"expand": "http"})
-    kx.expand_with_engine(None, month=MONTH, headless=True, user_ids=["1"], limit=None)
-    assert got["mode"] == "skip_existing" and got["user_ids"] == ["1"] and got["allow_past"] is False
+    kx.expand_with_engine(None, month=MONTH, headless=True, user_ids=["1"], limit=None, now=NOW)
+    assert got["mode"] == "skip_existing" and got["user_ids"] == ["1"] and "allow_past" not in got
 
 
 # -----------------------------------------------------------------------------
@@ -579,7 +643,22 @@ def test_run_expand_user_ids_passes_others_and_stops_when_all_found(rpa):
 
 def test_run_expand_user_ids_reports_not_found(rpa):
     res = rpa.run(month="2027-02", user_ids=["102", "999"])
-    assert rpa.pressed == ["102"] and res["not_found"] == ["999"]
+    assert rpa.pressed == ["102"] and res["not_found"] == ["999"] and "not_attempted" not in res
+
+
+def test_run_expand_stopped_reports_rest_as_not_attempted(rpa, monkeypatch):
+    import commands.expand as ex
+    monkeypatch.setattr(ex, "is_stop_requested", lambda: bool(rpa.pressed))
+    res = rpa.run(month="2027-02", user_ids=["101", "103"])
+    assert rpa.pressed == ["101"] and res["stopped"] is True
+    assert res["not_attempted"] == ["103"] and res["not_found"] == []
+
+
+def test_run_expand_does_not_print_names(rpa, capsys):
+    rpa.run(month="2027-02", user_ids=["102"])
+    rpa.run(month="2027-02", max_users=1)
+    out = capsys.readouterr().out
+    assert "名10" not in out and "id=102" in out
 
 
 # -----------------------------------------------------------------------------
@@ -592,6 +671,8 @@ def client(monkeypatch):
     calls = []
     monkeypatch.setattr(api_server, "run_expand", lambda **kw: calls.append(kw) or {"ok": True})
     monkeypatch.setattr(api_server, "apply_request_credentials", lambda data: None)
+    real_check = kx.check_month
+    monkeypatch.setattr(kx, "check_month", lambda month, **kw: real_check(month, **{**kw, "now": NOW}))
     api_server.app.config["TESTING"] = True
     c = api_server.app.test_client()
     c.calls, c.api = calls, api_server
@@ -610,6 +691,10 @@ def post(c, body):
     {"month": "2027-02", "limit": 0},
     {"month": "2027-02", "limit": "10"},
     {"month": "2027-02", "mode": "overwrite", "dryRun": True},
+    {"month": "2027-02", "user_ids": ["101"], "limit": 1},
+    {"month": "2027-02", "allow_past": True},
+    {"month": "2027-02", "allow_past": False},
+    {"month": "2026-12", "allow_past": True},
 ])
 def test_api_refuses_bad_options(client, body):
     r = post(client, body)
@@ -617,10 +702,27 @@ def test_api_refuses_bad_options(client, body):
     assert client.api.current_task["running"] is False
 
 
-def test_api_rpa_passes_user_ids_and_limit(client):
-    r = post(client, {"month": "2027-02", "user_ids": [101, "102"], "limit": 10})
+@pytest.mark.parametrize("engine", ["rpa", "http"])
+@pytest.mark.parametrize("month, reason", [("2026-12", "month_not_future"), ("2026-10", "month_not_future"),
+                                           ("2027-04", "month_beyond_selectable")])
+def test_api_month_guard_applies_to_both_engines(client, monkeypatch, engine, month, reason):
+    monkeypatch.setattr(kx, "run_expand_http", lambda *a, **k: pytest.fail("http を呼んだ"))
+    ks.save_engine_config({"expand": engine})
+    r = post(client, {"month": month, "mode": "overwrite"})
+    assert r.status_code == 400 and reason in r.get_json()["error"]
+    assert client.calls == [] and client.api.current_task["running"] is False
+
+
+def test_api_rpa_passes_user_ids(client):
+    r = post(client, {"month": "2027-02", "user_ids": [101, "102"]})
     assert r.status_code == 200
-    assert client.calls == [{"month": "2027-02", "headless": False, "user_ids": ["101", "102"], "max_users": 10}]
+    assert client.calls == [{"month": "2027-02", "headless": False, "user_ids": ["101", "102"]}]
+
+
+def test_api_rpa_passes_limit(client):
+    r = post(client, {"month": "2027-01", "limit": 10})
+    assert r.status_code == 200
+    assert client.calls == [{"month": "2027-01", "headless": False, "max_users": 10}]
 
 
 def test_api_rpa_refuses_skip_existing(client):
@@ -634,10 +736,10 @@ def test_api_http_engine_routes_to_http(client, monkeypatch):
     monkeypatch.setattr(kx, "run_expand_http",
                         lambda month, **kw: got.update(kw, month=month) or {"engine": "http", "users": [{"name": "x"}]})
     ks.save_engine_config({"expand": "http"})
-    r = post(client, {"month": "2027-03", "mode": "overwrite", "user_ids": ["101"], "allow_past": True})
+    r = post(client, {"month": "2027-03", "mode": "overwrite", "user_ids": ["101"]})
     assert r.status_code == 200 and r.get_json()["result"]["engine"] == "http"
     assert client.calls == [] and got["mode"] == "overwrite" and got["user_ids"] == ["101"]
-    assert got["allow_past"] is True
+    assert "allow_past" not in got
 
 
 def test_api_http_refusal_is_400(client):

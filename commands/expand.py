@@ -270,7 +270,7 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
 
                 result["total"] += 1
                 user_name = get_current_user_info(page)
-                print(f"[{user_index}] {user_name}")
+                print(f"[{user_index}]" + (f" id={current_id}" if current_id else ""))  # お名前は出さない
 
                 if dry_run:
                     print("  (dry-run: 展開をスキップ)")
@@ -333,7 +333,11 @@ def run_expand(month: str = "2026-04", headless: bool = True, dry_run: bool = Fa
             browser.close()
 
     if wanted is not None:
-        result["not_found"] = sorted(wanted - done_ids)
+        rest = sorted(wanted - done_ids)
+        # 止めたときの残りは「まだ手を付けていない」で、「見つからなかった」と分ける
+        result["not_found"] = [] if result.get("stopped") else rest
+        if result.get("stopped"):
+            result["not_attempted"] = rest
     return result
 
 

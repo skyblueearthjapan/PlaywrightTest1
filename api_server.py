@@ -430,9 +430,18 @@ def api_expand():
         return jsonify({"success": False, "error": "expand_has_no_dry_run（展開に試しの段はありません）"}), 400
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", str(data.get("month") or "")):
         return jsonify({"success": False, "error": "month_required（month は YYYY-MM で指定してください）"}), 400
-    # 旗 engine.expand（既定 rpa）。mode・user_ids・limit・allow_past は任意（12/5・lib/kaipoke_expand.py）
-    from lib.kaipoke_expand import MODES, ExpandRefused, expand_with_engine
+    # 旗 engine.expand（既定 rpa）。mode・user_ids・limit は任意（12/5・lib/kaipoke_expand.py）
+    from lib.kaipoke_expand import MODES, ExpandRefused, check_month, expand_with_engine
+    # 12/5 PO：展開する月は来月〜いまの月＋3 か月だけ。いまの月と過ぎた月は、どちらの道でも断る
+    if "allow_past" in data:
+        return jsonify({"success": False, "error": "allow_past_not_accepted（いまの月と過ぎた月は展開できません）"}), 400
+    try:
+        check_month(data["month"])
+    except ExpandRefused as e:
+        return jsonify({"success": False, "error": str(e)}), 400
     mode, user_ids, limit = data.get("mode"), data.get("user_ids"), data.get("limit")
+    if user_ids is not None and limit is not None:
+        return jsonify({"success": False, "error": "limit_with_user_ids（limit と user_ids は一緒に使えません）"}), 400
     if mode is not None and mode not in MODES:
         return jsonify({"success": False, "error": f"mode_unknown（mode は {' / '.join(MODES)}）"}), 400
     if user_ids is not None and (not isinstance(user_ids, list) or not user_ids
@@ -467,7 +476,7 @@ def api_expand():
         headless = data.get("headless", False)
         result = expand_with_engine(run_expand, month=month, headless=headless, mode=mode,
                                     user_ids=[str(u) for u in user_ids] if user_ids is not None else None,
-                                    limit=limit, allow_past=bool(data.get("allow_past")), log=add_log)
+                                    limit=limit, log=add_log)
 
         # 記録に利用者のお名前（users[]）は書かない
         add_log(f"expand 完了: { {k: v for k, v in result.items() if k != 'users'} }")

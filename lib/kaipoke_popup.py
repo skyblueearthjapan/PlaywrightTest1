@@ -1084,9 +1084,12 @@ def collect_plan_entries_html(html_or_root) -> list:
             if sib.tag == "td" and sib.find(tag="a") is not None and \
                     parse_edit_onclick(sib.find(tag="a").attrs.get("onclick", "")):
                 break
+        service = " ".join(_norm(n.text()) for n in (area.iter() if area is not None else [])
+                           if "service-name" in n.classes())
         out.append({"row": row, "start": start, "end": end,
                     "time_text": f"{start} ～ {end}" if start else "",
-                    "staff_text": staff[0] if staff else "", "staff_all": staff, "staff_ids": staff_ids})
+                    "staff_text": staff[0] if staff else "", "staff_all": staff, "staff_ids": staff_ids,
+                    "service": service})
     return out
 
 
