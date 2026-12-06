@@ -547,6 +547,46 @@ def test_move_two_person_row_relation_check_other_than_1_is_rerouted_before_writ
     assert res["details"][0]["message"] == f"rerouted_to_rpa: has_relation_helpers_unexpected:{why}"
 
 
+def _dh_variant(kind):
+    """move1_routes() の doDisplayHelper の返りを、見ていない形に替える"""
+    base = move1_routes()[DH]
+
+    def f(data):
+        j = base(data)
+        m = j["monthly"]
+        if kind == "error":
+            return {"error": "1", "msg": ["x"], "monthly": m}
+        if kind == "no_rows":
+            m["lsActDateDto"] = []
+        elif kind == "two_rows":
+            m["lsActDateDto"] = m["lsActDateDto"] * 2
+        elif kind == "staff2_missing":
+            m["lsActDateDto"][0]["listCareHelper"] = [h for h in m["lsActDateDto"][0]["listCareHelper"]
+                                                       if h["value"] != "202"]
+        return j
+    return f
+
+
+@pytest.mark.parametrize("kind, want", [
+    ("error", "display_helper_error"), ("no_rows", "display_helper_no_rows"),
+    ("two_rows", "display_helper_rows_not_one"), ("staff2_missing", "staff_not_in_doDisplayHelper"),
+])
+def test_move_two_person_row_display_helper_unexpected_stops_before_write(tmp_path, monkeypatch, kind, want):
+    """新しい日の doDisplayHelper が見ていない返り（error が 0 でない・0 行・2 行・担当が候補に無い）なら、
+    関係の確認・validate・登録を送らずに失敗で止める（RPA へも回さない）"""
+    observe(monkeypatch, "two_staff_move")
+    from tests.test_http_probe import FakeKaipoke
+    r = move1_routes()
+    r[DH] = _dh_variant(kind)
+    kpk = FakeKaipoke(r)
+    res, rpa, _ = run(tmp_path, kpk, [MOVE_TWO])
+    d = res["details"][0]
+    assert (d["status"], d["engine"]) == ("failed", "http") and d["message"].startswith(want) and not rpa.calls
+    assert d["reason"] == ("staff_not_found" if kind == "staff2_missing" else "add_failed_nothing_deleted")
+    p = paths(kpk)
+    assert p.count(DH) == 1 and REL not in p and VALIDATE not in p and REGIS not in p
+
+
 @pytest.mark.parametrize("change, want", [
     ({"insuranceDivision": "01"}, "after_move_mismatch:insurance"),
     ({"estimationDtoList": "02"}, "after_move_mismatch:estimates"),
