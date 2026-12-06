@@ -11,6 +11,10 @@ const fs = require("fs");
 const path = require("path");
 
 const DIR = process.argv[2];
+// --passive: no Fetch guard. Writes made by a PERSON in this tab go through and are only logged (O-D2).
+const PASSIVE = process.argv.includes("--passive");
+// --attach: with --passive, attach to the person's existing Kaipoke tab instead of opening one. Never closes it.
+const ATTACH = PASSIVE && process.argv.includes("--attach");
 if (!DIR) { console.error("usage: node observe_cdp.js <workdir>"); process.exit(3); }
 for (const d of ["cmd", "out", "done"]) fs.mkdirSync(path.join(DIR, d), { recursive: true });
 const NETLOG = path.join(DIR, "net.jsonl");
@@ -153,7 +157,11 @@ async function onEvent(msg) {
   }
   if (method === "Network.requestWillBeSent") {
     const u = params.request.url;
-    if (/\/bizhnc\/|\/kaipokebiz\//.test(u) && params.request.method === "POST") netResp.set(params.requestId, { url: u, sessionId });
+    if (/\/bizhnc\/|\/kaipokebiz\//.test(u) && params.request.method === "POST") {
+      netResp.set(params.requestId, { url: u, sessionId });
+      if (PASSIVE) logNet({ decision: "passive", method: "POST", path: new URL(u).pathname,
+        body: scrubBody(params.request.postData, (params.request.headers || {})["Content-Type"]) });
+    }
     return;
   }
   if (method === "Network.loadingFinished" && netResp.has(params.requestId)) {
@@ -170,18 +178,18 @@ async function onEvent(msg) {
     return;
   }
   if (method === "Page.javascriptDialogOpening") {
-    logNet({ decision: "dialog", type: params.type, message: scrubStr(params.message), handled: dialogMode });
-    send("Page.handleJavaScriptDialog", { accept: dialogMode === "accept" }, sessionId).catch(() => {});
+    logNet({ decision: "dialog", type: params.type, message: scrubStr(params.message), handled: PASSIVE ? "person" : dialogMode });
+    if (!PASSIVE) send("Page.handleJavaScriptDialog", { accept: dialogMode === "accept" }, sessionId).catch(() => {});
     return;
   }
   if (method === "Target.attachedToTarget" && params.sessionId && sessionId === session) {
     // child frame / worker of our tab: guard before it runs
-    try { await guard(params.sessionId); } catch (e) { /* not a network target */ }
+    if (!PASSIVE) { try { await guard(params.sessionId); } catch (e) { /* not a network target */ } }
     send("Runtime.runIfWaitingForDebugger", {}, params.sessionId).catch(() => {});
     logNet({ decision: "child_attached", type: params.targetInfo.type });
     return;
   }
-  if (method === "Target.targetCreated" && params.targetInfo.openerId && params.targetInfo.openerId === targetId) {
+  if (!PASSIVE && method === "Target.targetCreated" && params.targetInfo.openerId && params.targetInfo.openerId === targetId) {
     logNet({ decision: "popup_closed", type: params.targetInfo.type });
     send("Target.closeTarget", { targetId: params.targetInfo.targetId }).catch(() => {});
   }
@@ -217,7 +225,7 @@ async function waitLoad(ms = 30000) {
 let closing = false;
 async function cleanup(reason) {
   if (closing) return; closing = true;
-  try { if (targetId) await Promise.race([send("Target.closeTarget", { targetId }), sleep(3000)]); } catch (e) { /* ignore */ }
+  try { if (targetId && !ATTACH) await Promise.race([send("Target.closeTarget", { targetId }), sleep(3000)]); } catch (e) { /* ignore */ }
   fs.writeFileSync(path.join(DIR, "closed.json"), JSON.stringify({ reason, t: new Date().toISOString() }));
   try { ws.close(); } catch (e) { /* ignore */ }
   setTimeout(() => process.exit(0), 300);
@@ -235,6 +243,13 @@ async function runCommand(name, c) {
       const r = await evalJs(c.expr, true, c.timeoutMs || 60000);
       if (c.waitMs) await sleep(c.waitMs);
       out.result = scrub(r);
+    } else if (c.type === "screenshot") {
+      await send("Page.bringToFront", {}, session).catch(() => {});
+      const shot = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: !!c.full }, session);
+      fs.writeFileSync(path.join(DIR, "out", name.replace(/\.json$/, ".png")), Buffer.from(shot.data, "base64"));
+      out.png = true;
+    } else if (c.type === "front") {
+      await send("Page.bringToFront", {}, session);
     } else if (c.type === "wait") {
       await sleep(c.ms || 1000);
     } else if (c.type === "shutdown") {
@@ -261,21 +276,30 @@ async function main() {
   ws.onclose = () => { if (!closing) { fs.writeFileSync(path.join(DIR, "closed.json"), JSON.stringify({ reason: "ws_closed" })); process.exit(1); } };
 
   await send("Target.setDiscoverTargets", { discover: true });
-  const t = await send("Target.createTarget", { url: "about:blank", background: true });
-  targetId = t.targetId;
+  if (ATTACH) {
+    const all = (await send("Target.getTargets")).targetInfos.filter((x) => x.type === "page" && x.url.startsWith(ORIGIN));
+    if (all.length !== 1) { console.error("attach: kaipoke tabs = " + all.length); await cleanup("attach_not_unique"); return; }
+    targetId = all[0].targetId;
+  } else {
+    const t = await send("Target.createTarget", { url: "about:blank", background: !PASSIVE });
+    targetId = t.targetId;
+  }
   const a = await send("Target.attachToTarget", { targetId, flatten: true });
   session = a.sessionId;
-  await guard(session);
+  if (!PASSIVE) await guard(session);
   await send("Network.enable", {}, session);
   await send("Network.setBypassServiceWorker", { bypass: true }, session);
   await send("Page.enable", {}, session);
   await send("Runtime.enable", {}, session);
-  await send("Page.addScriptToEvaluateOnNewDocument", { source: PRELUDE }, session);
-  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }, session);
+  if (!ATTACH) await send("Page.addScriptToEvaluateOnNewDocument", { source: PRELUDE }, session);
+  await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: !PASSIVE, flatten: true }, session);
   // self-test: a POST outside the allow-list must be blocked. The path does not exist on the server,
   // so even a failed guard would send nothing that writes.
-  const st = await evalJs(`fetch('${ORIGIN}/observe-selftest-nonexistent', {method:'POST', mode:'no-cors', body:'selftest=1'}).then(()=> 'SENT').catch(()=> 'BLOCKED')`);
-  fs.writeFileSync(path.join(DIR, "ready.json"), JSON.stringify({ guarded: true, selftest: st.value, t: new Date().toISOString() }));
+  if (PASSIVE) {
+    fs.writeFileSync(path.join(DIR, "ready.json"), JSON.stringify({ guarded: false, passive: true, t: new Date().toISOString() }));
+  }
+  const st = PASSIVE ? { value: "BLOCKED" } : await evalJs(`fetch('${ORIGIN}/observe-selftest-nonexistent', {method:'POST', mode:'no-cors', body:'selftest=1'}).then(()=> 'SENT').catch(()=> 'BLOCKED')`);
+  if (!PASSIVE) fs.writeFileSync(path.join(DIR, "ready.json"), JSON.stringify({ guarded: true, selftest: st.value, t: new Date().toISOString() }));
   if (st.value !== "BLOCKED") { await cleanup("selftest_failed"); return; }
 
   for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK"]) process.on(sig, () => cleanup(sig));
