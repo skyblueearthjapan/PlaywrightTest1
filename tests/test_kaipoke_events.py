@@ -656,3 +656,211 @@ def test_api_individual_tasks_apply_dispatches_through_engine(tmp_path, monkeypa
                    headers={"Authorization": f"Bearer {api_server.API_TOKEN}"})
     assert r.status_code == 200 and r.get_json()["result"]["ok"] == 1
     assert got == [([item()], True)] and not api_server.current_task["running"]
+
+
+# -----------------------------------------------------------------------------
+# /api/individual-tasks-apply の deletes（12/6・設計 kaipoke-event-delete-design-2026-12-06.md §3-4）
+# -----------------------------------------------------------------------------
+
+def dele(**kw):
+    d = {"external_ref": "del-1", "external_key": "9001:301:2026-12-08", "date": "2026-12-08", "start": "13:00",
+         "end": "13:30", "title": "勉強会"}
+    d.update(kw)
+    return d
+
+
+OTHER = ("302", "2026-12-09", "9100", "09:00", "09:30", "朝会")
+
+
+def test_deletes_flag_rpa_sends_nothing_and_items_are_unchanged():
+    # 旗 events_delete が rpa（既定）：削除はどれも delete_not_enabled、接続も使わない
+    res = kev.run_individual_tasks_apply_http([], deletes=[dele(), dele(external_ref="del-2")], session=Boom(),
+                                              log=lambda *_: None)
+    assert [(r["external_ref"], r["outcome"], r["reason"]) for r in res["results"]] == [
+        ("del-1", "failed", "delete_not_enabled"), ("del-2", "failed", "delete_not_enabled")]
+    assert (res["ok"], res["total"]) == (0, 2) and "warnings" not in res
+    # items は今のまま足す（削除の行を追加として送らない）
+    weeks = Weeks(week_html(), week_html([NEW]))
+    kpk = FakeKaipoke({INIT: popup_html(), ADD: ADDED})
+    res = run(kpk, [item()], weeks, deletes=[dele(external_ref="del-1")])
+    assert [r["outcome"] for r in res["results"]] == ["failed", "added"]
+    assert [c[1] for c in kpk.calls] == [INIT, ADD] and DEL not in [c[1] for c in kpk.calls]
+
+
+def test_deletes_more_than_max_are_not_sent_but_items_go():
+    ks.save_engine_config({"events_delete": "http"})
+    ds = [dele(external_ref=f"del-{i}") for i in range(kap.EVENT_DELETE_MAX_PER_RUN + 1)]
+    weeks = Weeks(week_html([NEW]), week_html([NEW, ("301", "2026-12-08", "9002", "14:00", "14:30", "会議")]))
+    kpk = FakeKaipoke({INIT: popup_html(), ADD: ADDED, DEL: "x"})
+    res = run(kpk, [item(start="14:00", end="14:30", title="会議")], weeks, deletes=ds)
+    assert [r["reason"] for r in res["results"][:-1]] == ["event_delete_guard"] * 4
+    assert res["results"][-1]["outcome"] == "added"
+    assert DEL not in [c[1] for c in kpk.calls]
+    (w,) = res["warnings"]
+    assert w["type"] == "event_delete_guard" and "4 件" in w["message"]
+
+
+def test_deletes_go_first_by_key_then_items():
+    ks.save_engine_config({"events_delete": "http"})
+    # 週：消す前 → 消した後（確かめ。足す前の週としても使う）→ 足した後
+    after_add = ("301", "2026-12-08", "9002", "14:00", "14:30", "会議")
+    weeks = Weeks(week_html([NEW]), week_html(), week_html([after_add]))
+    kpk = FakeKaipoke({INIT: [edit_popup(), popup_html()], ADD: ADDED, DEL: "<html>week</html>"})
+    res = run(kpk, [item(start="14:00", end="14:30", title="会議")], weeks, deletes=[dele()])
+    assert res["results"] == [
+        {"external_ref": "del-1", "outcome": "deleted", "reason": None},
+        {"external_ref": "ev-1", "outcome": "added", "external_key": "9002:301:2026-12-08"}]
+    assert (res["ok"], res["total"]) == (2, 2)
+    assert [c[1] for c in kpk.calls] == [INIT, DEL, INIT, ADD]
+    init_edit = sent(kpk, INIT)[0]
+    assert (init_edit["showPopupIndividual"], init_edit["bizhncMonthlyServiceDetailsInternalId"],
+            init_edit["staffMemberInternalId"]) == ("3", "9001", "301")
+
+
+def test_delete_uses_key_not_staff_name():
+    # 職員の名前の欄は見ない：番号の職員 ID（301）で絞る。同じ日・時刻・名前の 302 の行は消さない
+    ks.save_engine_config({"events_delete": "http"})
+    twin = ("302", "2026-12-08", "9003", "13:00", "13:30", "勉強会")
+    weeks = Weeks(week_html([NEW, twin]), week_html([twin]))
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = run(kpk, [], weeks, deletes=[dele(staff_name="高岡　真由美")])
+    assert res["results"][0]["outcome"] == "deleted"
+    assert sent(kpk, DEL)[0]["staffMemberInternalId"] == "301"
+
+
+@pytest.mark.parametrize("week, reason", [
+    # 同じ業務 ID がほかの日にもある（続いた日のイベント）
+    ([NEW, ("301", "2026-12-09", "9001", "13:00", "13:30", "勉強会")], "shared_detail"),
+    ([NEW, ("302", "2026-12-10", "9001", "13:00", "13:30", "勉強会")], "shared_detail"),
+    # カイポケ側の時刻・名前が控えと違う
+    ([("301", "2026-12-08", "9001", "13:00", "14:00", "勉強会")], "event_expect_mismatch"),
+    ([("301", "2026-12-08", "9001", "13:00", "13:30", "研修")], "event_expect_mismatch"),
+])
+def test_delete_refused_without_sending(week, reason):
+    ks.save_engine_config({"events_delete": "http"})
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = run(kpk, [], Weeks(week_html(week)), deletes=[dele()])
+    (r,) = res["results"]
+    assert (r["outcome"], r["reason"]) == ("failed", reason) and kpk.calls == []
+    assert res["ok"] == 0 and not res.get("stopped")
+
+
+def test_delete_already_gone_counts_as_done():
+    ks.save_engine_config({"events_delete": "http"})
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = run(kpk, [], Weeks(week_html([OTHER])), deletes=[dele()])
+    assert res["results"] == [{"external_ref": "del-1", "outcome": "already_gone", "reason": None}]
+    assert (res["ok"], res["total"]) == (1, 1) and kpk.calls == []
+
+
+@pytest.mark.parametrize("kw, why", [
+    ({"external_key": "9001:301"}, "external_key"),
+    ({"external_key": "9001:田中:2026-12-08"}, "external_key"),
+    ({"date": "2026-12-09"}, "date"),
+    ({"start": ""}, "start/end"),
+    ({"title": " "}, "title"),
+])
+def test_invalid_delete_is_failed_and_not_sent(kw, why):
+    ks.save_engine_config({"events_delete": "http"})
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = run(kpk, [], Weeks(week_html([NEW])), deletes=[dele(**kw)])
+    (r,) = res["results"]
+    assert (r["outcome"], r["reason"], r["error"]) == ("failed", "invalid_delete", f"invalid_delete:{why}")
+    assert kpk.calls == []
+
+
+def test_delete_not_verified_stops_remaining_deletes_and_items():
+    ks.save_engine_config({"events_delete": "http"})
+    second = ("301", "2026-12-08", "9002", "15:00", "15:30", "会議")
+    kpk = FakeKaipoke({INIT: [edit_popup(), popup_html()], ADD: ADDED, DEL: "x"})
+    res = run(kpk, [item(start="16:00", end="16:30")], Weeks(week_html([NEW, second])),
+              deletes=[dele(), dele(external_ref="del-2", external_key="9002:301:2026-12-08", start="15:00",
+                                    end="15:30", title="会議")])
+    assert [(r["external_ref"], r["outcome"], r["reason"]) for r in res["results"]] == [
+        ("del-1", "failed", "delete_not_verified"), ("del-2", "failed", kap.NOT_ATTEMPTED),
+        ("ev-1", "failed", kap.NOT_ATTEMPTED)]
+    assert "event_still_present" in res["results"][0]["error"]
+    assert (res["stopped"], res["stop_reason"]) == (True, "write_unverified")
+    assert [c[1] for c in kpk.calls] == [INIT, DEL]
+
+
+def test_engine_rpa_with_deletes_sends_deletes_directly_then_items_to_rpa():
+    ks.save_engine_config({"events_delete": "http"})
+    got = []
+
+    def rpa(items, headless):
+        got.append(items)
+        return {"success": True, "total": 1, "ok": 1, "results": [{"external_ref": "ev-1", "outcome": "added"}]}
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    sess = FakeSession(FakeConn(kpk))
+    res = kev.individual_tasks_apply_with_engine(rpa, [item()], headless=True, session=sess, deletes=[dele()],
+                                                 log=lambda *_: None, sleep=lambda s: None,
+                                                 read_week=Weeks(week_html([NEW]), week_html()))
+    assert got == [[item()]]
+    assert [r["outcome"] for r in res["results"]] == ["deleted", "added"]
+    assert (res["ok"], res["total"]) == (2, 2)
+
+
+def test_engine_rpa_with_deletes_stopped_does_not_call_rpa():
+    ks.save_engine_config({"events_delete": "http"})
+
+    def rpa(items, headless):
+        raise AssertionError("削除が止まったら items を送らない")
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = kev.individual_tasks_apply_with_engine(rpa, [item()], headless=True, session=FakeSession(FakeConn(kpk)),
+                                                 deletes=[dele()], log=lambda *_: None, sleep=lambda s: None,
+                                                 read_week=Weeks(week_html([NEW])))
+    assert [(r["outcome"], r["reason"]) for r in res["results"]] == [
+        ("failed", "delete_not_verified"), ("failed", kap.NOT_ATTEMPTED)]
+    assert res["stopped"] and res["total"] == 2
+
+
+def test_engine_rpa_with_deletes_flag_off_still_calls_rpa_for_items():
+    got = []
+
+    def rpa(items, headless):
+        got.append(items)
+        return {"success": True, "total": 1, "ok": 1, "results": [{"external_ref": "ev-1", "outcome": "added"}]}
+    res = kev.individual_tasks_apply_with_engine(rpa, [item()], headless=True, session=Boom(), deletes=[dele()],
+                                                 log=lambda *_: None)
+    assert got == [[item()]]
+    assert [(r["outcome"], r.get("reason")) for r in res["results"]] == [("failed", "delete_not_enabled"),
+                                                                       ("added", None)]
+
+
+def test_without_deletes_http_result_is_unchanged():
+    # deletes が無い（今の頼み方）とき、返りの鍵は今のまま（warnings も足さない）
+    weeks = Weeks(week_html(), week_html([NEW]))
+    kpk = FakeKaipoke({INIT: popup_html(), ADD: ADDED})
+    res = run(kpk, [item()], weeks)
+    assert set(res) == {"success", "total", "ok", "results", "engine", "execution_time_sec"}
+    assert (res["total"], res["ok"]) == (1, 1)
+
+
+def _post_tasks_apply(monkeypatch, body):
+    import api_server
+    import commands.individual_tasks_apply as ita
+    got = []
+    monkeypatch.setattr(ita, "run_individual_tasks_apply",
+                        lambda items, headless: got.append(items) or {"ok": len(items), "total": len(items),
+                                                                      "results": []})
+    monkeypatch.setattr(api_server, "apply_request_credentials", lambda data: None)
+    api_server.app.config["TESTING"] = True
+    with api_server.app.test_client() as c:
+        r = c.post("/api/individual-tasks-apply", json=body,
+                   headers={"Authorization": f"Bearer {api_server.API_TOKEN}"})
+    assert not api_server.current_task["running"]
+    return r, got
+
+
+def test_api_deletes_only_is_accepted_and_reaches_engine(monkeypatch):
+    # 旗が rpa（既定）：削除は送らず delete_not_enabled、items が無いので RPA も呼ばない
+    r, got = _post_tasks_apply(monkeypatch, {"deletes": [dele()], "headless": True})
+    assert r.status_code == 200 and got == []
+    assert [x["reason"] for x in r.get_json()["result"]["results"]] == ["delete_not_enabled"]
+
+
+@pytest.mark.parametrize("body", [{"items": []}, {}, {"deletes": []}, {"items": [], "deletes": "x"}])
+def test_api_rejects_empty_or_bad_payload(monkeypatch, body):
+    r, got = _post_tasks_apply(monkeypatch, body)
+    assert r.status_code == 400 and got == []
