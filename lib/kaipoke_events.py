@@ -36,6 +36,10 @@ form initPopupIndividual・showPopupIndividual=3）の要る欄が 1 つでも�
 12/5（設計 kaipoke-rpa-remaining-http-design-2026-12-05.md の I）：/api/apply のイベントの削除の行を、旗
 engine.events_delete が http のときだけ delete_event_row_op で送る（職員は週の画面の名前から、イベントは職員・日・
 開始・終了・名前で 1 件に絞る）。旗が rpa（既定）なら今と同じく送らない。
+12/6（設計 kaipoke-event-delete-design-2026-12-06.md §3-4）：/api/individual-tasks-apply の deletes（items とは
+別の欄）を、旗 engine.events_delete が http のときだけ delete_by_key_op で送る。external_key の業務 ID・職員の
+内部 ID・日付で 1 件に絞る（名前で職員を引かない）。1 回 EVENT_DELETE_MAX_PER_RUN 件まで・同じ業務 ID がほかの
+日にあれば送らない（shared_detail）・削除が先で追加が後。旗が rpa なら、どれも delete_not_enabled で何も送らない。
 
 記録（log）に職員のお名前・イベントの名前は書かない。
 """
@@ -440,6 +444,106 @@ def _item_args(item: dict) -> dict:
     return {"date_str": date_str, "staff_id": staff, "start": start, "end": end, "title": title}
 
 
+_KEY_RE = re.compile(r"(\d+):(\d+):(\d{4}-\d{2}-\d{2})")
+DELETE_UNKNOWN_REASON = "delete_not_verified"  # 消した後に確かめられない（/api/apply の削除の行と同じコード）
+
+
+def _delete_args(d: dict) -> dict:
+    """deletes の 1 件（12/6 設計 kaipoke-event-delete-design-2026-12-06.md §3-4）を確かめて、delete_event_op へ
+    渡す値にする。external_key（{業務ID}:{職員の内部ID}:{日付}）を分けて使い、職員を名前で引かない。
+    date は external_key の日と同じでなければならない。合わなければ ValueError"""
+    m = _KEY_RE.fullmatch(str(d.get("external_key") or "").strip())
+    if not m:
+        raise ValueError("external_key")
+    task_id, staff, date_str = m.groups()
+    if str(d.get("date") or "") != date_str:
+        raise ValueError("date")
+    start, end = kp.normalize_hhmm(d.get("start")), kp.normalize_hhmm(d.get("end"))
+    if not start or not end:
+        raise ValueError("start/end")
+    title = str(d.get("title") or "").strip()
+    if not title:
+        raise ValueError("title")
+    return {"date_str": date_str, "staff_id": staff, "task_id": task_id, "start": start, "end": end, "title": title}
+
+
+def delete_by_key_op(t, read_week, *, date_str, staff_id, task_id, start, end, title, dry_run):
+    """/api/individual-tasks-apply の deletes の 1 件。週の画面で、同じ業務 ID がほかの日にもあれば送らない
+    （shared_detail：続いた日のイベントは、その日だけ消えるかまだ試していない）。番号の行が無ければ already。
+    開始・終了・名前がカイポケと違えば送らない（event_expect_mismatch）。合えば delete_event_op で消す"""
+    tasks = _tasks(_week(t, read_week, date_str))
+    if any(x["kaipoke_task_id"] == task_id and x["date"] != date_str for x in tasks):
+        raise kap._Fail("shared_detail", "shared_detail")
+    hits = [x for x in tasks if x["kaipoke_task_id"] == task_id and x["staff_kaipoke_id"] == staff_id
+            and x["date"] == date_str]
+    if not hits:
+        return kap._out("already", message="already_gone")
+    if len(hits) == 1 and (hits[0]["start"], hits[0]["end"], (hits[0]["title"] or "").strip()) != (start, end, title):
+        raise kap._Fail("event_expect_mismatch", "event_expect_mismatch")
+    return delete_event_op(t, read_week, date_str=date_str, staff_id=staff_id, task_id=task_id, start=start, end=end,
+                           title=title, dry_run=dry_run)
+
+
+def _refuse_deletes(deletes: list, log=print):
+    """送る前に deletes を丸ごと断るとき、その返り (results, warnings)。送ってよければ (None, [])。
+    旗 events_delete が http でなければ delete_not_enabled。EVENT_DELETE_MAX_PER_RUN を超えたら
+    event_delete_guard（どれも送らない。/api/apply の削除の行と同じ守り）"""
+    refs = [d.get("external_ref") if isinstance(d, dict) else None for d in deletes]
+    if get_engine("events_delete") != "http":
+        return [{"external_ref": r, "outcome": "failed", "reason": "delete_not_enabled",
+                 "error": "イベントの削除はまだ送らない設定です"} for r in refs], []
+    if len(deletes) > kap.EVENT_DELETE_MAX_PER_RUN:
+        msg = (f"イベントの削除が {len(deletes)} 件あり、1 回の上限（{kap.EVENT_DELETE_MAX_PER_RUN} 件）を超えたので、"
+               "どれも送っていません")
+        log(f"individual-tasks-apply(http): {msg}")
+        return [{"external_ref": r, "outcome": "failed", "reason": "event_delete_guard", "error": msg}
+                for r in refs], [{"type": "event_delete_guard", "message": msg}]
+    return None, []
+
+
+def _delete_loop(job, deletes, read_week, log):
+    """deletes を 1 件ずつ消す。返り (results, stop, 続いた通信の失敗の数)。止める決まりは追加と同じ"""
+    results, stop, failures = [], None, 0
+    for d in deletes:
+        ref = d.get("external_ref") if isinstance(d, dict) else None
+        if stop is None and is_stop_requested():
+            stop = "stopped"
+        if stop:
+            results.append({"external_ref": ref, "outcome": "failed", "reason": NOT_ATTEMPTED,
+                            "error": _stop_note(stop)})
+            continue
+        try:
+            args = _delete_args(d if isinstance(d, dict) else {})
+        except ValueError as e:
+            results.append({"external_ref": ref, "outcome": "failed", "reason": "invalid_delete",
+                            "error": f"invalid_delete:{e}"})
+            continue
+        out, sig = kap._step(job, lambda t: delete_by_key_op(t, read_week, dry_run=False, **args))
+        o = out["o"]
+        if o == "done":
+            results.append({"external_ref": ref, "outcome": "deleted", "reason": None})
+        elif o == "already":
+            results.append({"external_ref": ref, "outcome": "already_gone", "reason": None})
+        elif o == "unknown":
+            results.append({"external_ref": ref, "outcome": "failed", "reason": DELETE_UNKNOWN_REASON,
+                            "error": f"{out['message']}（{ka.UNKNOWN_ADVICE}）"})
+        else:
+            results.append({"external_ref": ref, "outcome": "failed", "reason": out["reason"] or "delete_error",
+                            "error": out["message"] or out["reason"] or "failed"})
+        log(f"individual-tasks-apply(http): delete {results[-1]['outcome']} {results[-1].get('reason') or ''}")
+        if sig in ("unknown", "timeout"):
+            stop = "write_unverified"
+            log("individual-tasks-apply(http): 消したか分からない行があるので、残りは送りません")
+        elif sig == "transport":
+            failures += 1
+            if failures >= STOP_AFTER_TRANSPORT_FAILURES:
+                stop = "page_broken"
+                log(f"individual-tasks-apply(http): 通信の失敗が {failures} 回続いたので止めます")
+        else:
+            failures = 0
+    return results, stop, failures
+
+
 def _stop_note(stop):
     return {"write_unverified": "前の行が書いたか分からないため送っていません",
             "page_broken": "通信の失敗が続いたため送っていません",
@@ -452,73 +556,106 @@ def _new_job(sess, sleep, clock):
     return job
 
 
-def run_individual_tasks_apply_http(items: list, *, session=None, log=print, sleep=time.sleep,
+def run_individual_tasks_apply_http(items: list, *, deletes=None, session=None, log=print, sleep=time.sleep,
                                     clock=time.monotonic, read_week=read_week_html) -> dict:
     """返りは今の run_individual_tasks_apply と同じ形（results[]{external_ref, outcome, external_key?, error?}）。
-    reason（今の理由のコード）と engine を足す"""
+    reason（今の理由のコード）と engine を足す。
+    deletes（12/6・設計 kaipoke-event-delete-design-2026-12-06.md §3-4）があれば追加より先に消し、results の頭に
+    {external_ref, outcome: deleted|already_gone|failed, reason} を置く（total・ok にも数える）。消した後に
+    確かめられなければ、残りの削除も追加も送らない"""
     start_ts = time.time()
-    results = []
-    sess = session or get_session()
+    deletes = deletes or []
+    refused, warnings = _refuse_deletes(deletes, log) if deletes else (None, [])
+    results = list(refused or [])
     stop = None
-    log(f"individual-tasks-apply(http): 開始 {len(items)}件")
-    with ka._job_scope(sess):
-        job = _new_job(sess, sleep, clock)
-        failures = 0
-        for item in items:
-            ref = item.get("external_ref") if isinstance(item, dict) else None
-            if stop is None and is_stop_requested():
-                stop = "stopped"
-            if stop:
-                results.append({"external_ref": ref, "outcome": "failed", "reason": NOT_ATTEMPTED,
-                                "error": _stop_note(stop)})
-                continue
-            try:
-                args = _item_args(item if isinstance(item, dict) else {})
-            except ValueError as e:
-                results.append({"external_ref": ref, "outcome": "failed", "reason": "register_failed",
-                                "error": f"invalid_item:{e}"})
-                continue
-            out, sig = kap._step(job, lambda t: add_event_op(t, read_week, dry_run=False, **args))
-            o = out["o"]
-            if o == "done":
-                results.append({"external_ref": ref, "outcome": "added", "external_key": out.get("key")})
-            elif o == "already":
-                results.append({"external_ref": ref, "outcome": "skipped_duplicate", "external_key": out["key"]})
-            elif o == "unknown":
-                results.append({"external_ref": ref, "outcome": "failed", "reason": UNKNOWN_REASON,
-                                "error": f"{out['message']}（{ka.UNKNOWN_ADVICE}）"})
-            else:
-                results.append({"external_ref": ref, "outcome": "failed", "reason": out["reason"] or "register_failed",
-                                "error": out["message"] or out["reason"] or "failed"})
-            log(f"individual-tasks-apply(http): {results[-1]['outcome']} {results[-1].get('reason') or ''}")
-            if sig in ("unknown", "timeout"):
-                stop = "write_unverified"
-                log("individual-tasks-apply(http): 書いたか分からない行があるので、残りは送りません")
-            elif sig == "transport":
-                failures += 1
-                if failures >= STOP_AFTER_TRANSPORT_FAILURES:
-                    stop = "page_broken"
-                    log(f"individual-tasks-apply(http): 通信の失敗が {failures} 回続いたので止めます")
-            else:
-                failures = 0
-    ok = sum(1 for r in results if r["outcome"] in ("added", "skipped_duplicate"))
-    res = {"success": True, "total": len(items), "ok": ok, "results": results, "engine": "http",
+    log(f"individual-tasks-apply(http): 開始 {len(items)}件" + (f"・削除 {len(deletes)}件" if deletes else ""))
+    send_deletes = bool(deletes) and refused is None
+    if items or send_deletes or not deletes:
+        sess = session or get_session()
+        with ka._job_scope(sess):
+            job = _new_job(sess, sleep, clock)
+            failures = 0
+            if send_deletes:
+                results, stop, failures = _delete_loop(job, deletes, read_week, log)
+            for item in items:
+                ref = item.get("external_ref") if isinstance(item, dict) else None
+                if stop is None and is_stop_requested():
+                    stop = "stopped"
+                if stop:
+                    results.append({"external_ref": ref, "outcome": "failed", "reason": NOT_ATTEMPTED,
+                                    "error": _stop_note(stop)})
+                    continue
+                try:
+                    args = _item_args(item if isinstance(item, dict) else {})
+                except ValueError as e:
+                    results.append({"external_ref": ref, "outcome": "failed", "reason": "register_failed",
+                                    "error": f"invalid_item:{e}"})
+                    continue
+                out, sig = kap._step(job, lambda t: add_event_op(t, read_week, dry_run=False, **args))
+                o = out["o"]
+                if o == "done":
+                    results.append({"external_ref": ref, "outcome": "added", "external_key": out.get("key")})
+                elif o == "already":
+                    results.append({"external_ref": ref, "outcome": "skipped_duplicate", "external_key": out["key"]})
+                elif o == "unknown":
+                    results.append({"external_ref": ref, "outcome": "failed", "reason": UNKNOWN_REASON,
+                                    "error": f"{out['message']}（{ka.UNKNOWN_ADVICE}）"})
+                else:
+                    results.append({"external_ref": ref, "outcome": "failed",
+                                    "reason": out["reason"] or "register_failed",
+                                    "error": out["message"] or out["reason"] or "failed"})
+                log(f"individual-tasks-apply(http): {results[-1]['outcome']} {results[-1].get('reason') or ''}")
+                if sig in ("unknown", "timeout"):
+                    stop = "write_unverified"
+                    log("individual-tasks-apply(http): 書いたか分からない行があるので、残りは送りません")
+                elif sig == "transport":
+                    failures += 1
+                    if failures >= STOP_AFTER_TRANSPORT_FAILURES:
+                        stop = "page_broken"
+                        log(f"individual-tasks-apply(http): 通信の失敗が {failures} 回続いたので止めます")
+                else:
+                    failures = 0
+    total = len(items) + len(deletes)
+    ok = sum(1 for r in results if r["outcome"] in ("added", "skipped_duplicate", "deleted", "already_gone"))
+    res = {"success": True, "total": total, "ok": ok, "results": results, "engine": "http",
            "execution_time_sec": round(time.time() - start_ts, 1)}
+    if warnings:
+        res["warnings"] = warnings
     if stop:
         res["stopped"] = True
         if stop != "stopped":
             res["stop_reason"] = stop
-    log(f"individual-tasks-apply(http): 完了 ok={ok}/{len(items)}")
+    log(f"individual-tasks-apply(http): 完了 ok={ok}/{total}")
     return res
 
 
 def individual_tasks_apply_with_engine(rpa_run, items: list, *, headless: bool, log=print, engine: str | None = None,
-                                       session=None, **kw) -> dict:
-    """/api/individual-tasks-apply の入口。旗 engine.events_write が "http" でなければ rpa_run を今のまま呼ぶ"""
+                                       session=None, deletes=None, **kw) -> dict:
+    """/api/individual-tasks-apply の入口。旗 engine.events_write が "http" でなければ rpa_run を今のまま呼ぶ。
+    deletes（12/6）は旗 events_write に関わらず直接送る（今の RPA は削除を送れない。送るかは旗 events_delete）。
+    events_write が rpa のときは、削除を先に直接送り、止まらなければ items を今のまま rpa_run へ渡して返りを合わせる"""
     engine = engine or get_engine("events_write")
-    if engine != "http":
+    if engine == "http":
+        return run_individual_tasks_apply_http(items, deletes=deletes, session=session, log=log, **kw)
+    if not deletes:
         return rpa_run(items, headless=headless)
-    return run_individual_tasks_apply_http(items, session=session, log=log, **kw)
+    res = run_individual_tasks_apply_http([], deletes=deletes, session=session, log=log, **kw)
+    if res.get("stopped"):
+        stop = res.get("stop_reason") or "stopped"
+        res["results"] += [{"external_ref": it.get("external_ref") if isinstance(it, dict) else None,
+                            "outcome": "failed", "reason": NOT_ATTEMPTED, "error": _stop_note(stop)} for it in items]
+        res["total"] += len(items)
+        return res
+    if not items:
+        return res
+    added = rpa_run(items, headless=headless)
+    out = dict(added)
+    out["results"] = res["results"] + list(added.get("results") or [])
+    out["total"] = res["total"] + (added.get("total") or 0)
+    out["ok"] = res["ok"] + (added.get("ok") or 0)
+    if res.get("warnings"):
+        out["warnings"] = res["warnings"] + list(added.get("warnings") or [])
+    return out
 
 
 # =============================================================================

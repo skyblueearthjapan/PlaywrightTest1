@@ -1136,7 +1136,11 @@ def api_individual_tasks_apply():
     /api/individual-tasks-apply/result でポーリング)。
 
     payload: { "items": [{external_ref, staff_internal_id, date, start, end, title}],
+               "deletes": [{external_ref, external_key, date, start, end, title}](任意・12/6),
                "credentials": {...}(任意), "async": true, "job_id": "..." }
+
+    deletes（12/6・kaipoke-event-delete-design-2026-12-06.md §3-4）は items とは別の欄で、旗 events_delete が
+    http のときだけ items より先に消す。deletes があれば items は空でもよい。
     """
     global current_task, individual_tasks_apply_result_store
     from commands.individual_tasks_apply import run_individual_tasks_apply
@@ -1161,15 +1165,22 @@ def api_individual_tasks_apply():
         data = request.get_json() or {}
         apply_request_credentials(data)
         items = data.get("items")
-        if not isinstance(items, list) or not items:
+        deletes = data.get("deletes")
+        if deletes is not None and not isinstance(deletes, list):
+            return jsonify({"success": False, "error": "deletes は配列です"}), 400
+        if deletes and items is None:
+            items = []
+        if not isinstance(items, list) or not (items or deletes):
             return jsonify({"success": False, "error": "items (非空配列) が必要です"}), 400
+        apply_kw = {"deletes": deletes} if deletes else {}
 
         async_mode = bool(data.get("async", False))
         job_id = str(data.get("job_id") or "") or None
         headless = data.get("headless", False)
 
         clear_stop()
-        add_log(f"individual-tasks-apply 開始 ({len(items)}件, async={async_mode})")
+        add_log(f"individual-tasks-apply 開始 ({len(items)}件, async={async_mode})"
+                + (f"・削除 {len(deletes)}件" if deletes else ""))
         print(f"=== API: individual-tasks-apply 開始 ({len(items)}件) ===")
 
         if async_mode:
@@ -1182,7 +1193,7 @@ def api_individual_tasks_apply():
                 global current_task, individual_tasks_apply_result_store
                 try:
                     result = individual_tasks_apply_with_engine(
-                        run_individual_tasks_apply, items, headless=headless, log=add_log)
+                        run_individual_tasks_apply, items, headless=headless, log=add_log, **apply_kw)
                     add_log(f"individual-tasks-apply 完了: ok={result.get('ok')}/{result.get('total')}")
                     with job_state_lock:
                         individual_tasks_apply_result_store = {
@@ -1207,7 +1218,7 @@ def api_individual_tasks_apply():
             return jsonify({"success": True, "async": True, "job_id": job_id})
 
         result = individual_tasks_apply_with_engine(
-            run_individual_tasks_apply, items, headless=headless, log=add_log)
+            run_individual_tasks_apply, items, headless=headless, log=add_log, **apply_kw)
         add_log(f"individual-tasks-apply 完了: ok={result.get('ok')}/{result.get('total')}")
         return jsonify({"success": True, "result": result})
 
