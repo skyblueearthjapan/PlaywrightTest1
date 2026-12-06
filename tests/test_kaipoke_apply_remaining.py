@@ -486,14 +486,16 @@ def test_move_two_person_row_by_one_edit_keeps_staff_and_accompany(tmp_path, mon
     d = res["details"][0]
     assert (d["status"], d["action"], d["engine"]) == ("success", "date_change", "http") and not rpa.calls
     p = paths(kpk)
-    assert p.count(REGIS) == 1 and DELL not in p and CHK not in p and DH not in p
-    assert p.index(REL) < p.index(VALIDATE) < p.index(REGIS)
+    assert p.count(REGIS) == 1 and DELL not in p and CHK not in p and p.count(DH) == 1
+    assert p.index(DH) < p.index(REL) < p.index(VALIDATE) < p.index(REGIS)  # 画面（O-D2）の順
     (rel,) = sent(kpk, REL)
     assert rel == {"idMonthlyDetails": "5001", "daySelected": "5"}
     (body,) = sent(kpk, REGIS)
     assert (body["listDayStr"], body["daySelected"], body["idMonthlyDetails"]) == ("2026/12/06", "5", "5001")
     assert (body["chargeStaff1Id1"], body["chargeStaff2Id1"], body["chargeStaff2JobDivision1"],
             body["chargeStaff2AccompanyFlag1"]) == ("201", "202", "07", "true")
+    (dh,) = sent(kpk, DH)
+    assert dh == body  # 新しい日を選んだときの doDisplayHelper は登録と同じ本文（O-D2）
 
 
 def test_move_two_person_row_by_one_edit_accompany_lost_after_write_is_unknown(tmp_path, monkeypatch):

@@ -28,7 +28,7 @@ _Unsupported で利用者ごと RPA へ回す）。分からない本文の欄�
                           （apply_two_staff）も要り、前後とも 2 名で区分だけ替わる行だけ（ほかは RPA）。
                           A・B は 2 人目だけが替わる行だけ（時刻・担当 1・サービス内容も替わる行は RPA）。
                           D で日だけを替えるときは、HTTP_OBSERVED["two_staff_move"] なら画面と同じく同じ明細の
-                          編集 1 回（12/5 の O-D1）を先に使う。日のほかも替えるときは今までどおり足して消す。
+                          編集 1 回（12/5 の O-D1・12/6 の O-D2）を先に使う。日のほかも替えるときは今までどおり足して消す。
                           足してから消す順（D）は HTTP_OBSERVED["two_staff_add_first"]
                           も要る（12/6：C・E は T-C・T-E で確かめた。D は T-D の編集 1 回が効かず、足して消すは未試験）
   apply_psychiatric_30min H：精神の 30 分ちょうど（本文に inPopupEstimationTimeDivision が付く）。値は
@@ -150,7 +150,8 @@ HTTP_OBSERVED = {
     "two_staff_change": True,    # A・B：O-A1・O-A2・O-B1、12/6 の T-A・T-B で確かめた
     "two_staff_add": True,       # C・E（消して足す）：O-C1、12/6 の T-C・T-E（と T-C の戻しの 2 名の行の削除）で確かめた
     "two_staff_add_first": False,  # D（足してから消す）：12/6 は試していない。E は区分だけ替わる行に絞ったので使わない
-    "two_staff_move": False,     # D の編集 1 回（日だけ替える）：O-D1。12/6 の T-D は登録が通っても何も変わらなかった
+    "two_staff_move": False,     # D の編集 1 回（日だけ替える）：O-D1・O-D2。12/6 の T-D（doDisplayHelper なし）は
+                                 # 登録が通っても何も変わらなかった。画面（O-D2）どおり足したので、立ち会いの T-D2 の後に True
     "psychiatric_30min": False,  # H：O-H1・O-H2、T-H（と PSYCHIATRIC_30MIN_DIVISION）
     "three_staff": False,        # F：O-F1、T-F
     "care_insurance": False,     # G：O-G1、T-G
@@ -1010,10 +1011,12 @@ def delete_op(t, ym, uid, day, start, end, staff_name, dry_run, two=False, staff
 
 
 def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
-    """2 名訪問の行の日だけを、同じ明細の編集 1 回で替える（D・12/5 の O-D1 の画面の手順の写し）。
-    ajaxCheckHasRelationHelpers（元の日・2 名訪問の行は result 1 の確認で、画面は OK で進む）→ 本文は窓の値の
-    まま listDayStr だけ新しい日（daySelected は元の日）→ validate → 登録。日を替えた後に doDisplayHelper を
-    呼ぶと担当が -999 に戻るので呼ばない（担当・職種・同行の印は窓の値のまま）。3 人の行は RPA へ回す。
+    """2 名訪問の行の日だけを、同じ明細の編集 1 回で替える（D・12/6 の O-D2 の画面の手順の写し）。
+    本文は窓の値のまま listDayStr だけ新しい日（daySelected は元の日）→ doDisplayHelper（その本文のまま。
+    画面が新しい日を選んだときに送る。O-D2 は登録と同じ本文。返りの担当は未選択に戻るが、画面は選び直して
+    同じ値を送るので、本文は替えない）→ ajaxCheckHasRelationHelpers（元の日・2 名訪問の行は result 1 の確認で、
+    画面は OK で進む）→ validate → 登録。12/6 の T-D は doDisplayHelper を飛ばし、登録は通っても何も
+    変わらなかった。担当・職種・同行の印は窓の値のまま。3 人の行は RPA へ回す。
     送った後は、元の日に行が残っていないこと、新しい日の窓の担当 1〜3・職種・印が元と同じことを確かめる"""
     d0, d1 = int(c.date_from), int(c.date_to)
     s0, e0 = _hhmm(c.start_time_from), _hhmm(c.end_time_from)
@@ -1034,10 +1037,6 @@ def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
     R, M, cur, _lday, raw_before = _open_checked(t, target, s0, e0, two=True, staff2_names=(s2,))
     est_before = [kp.js_val((d or {}).get("estimationSelected")) for d in R.get("estimationDtoList") or []]
     idd = row["id_detail"]
-    rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(d0))],
-                      what="ajaxCheckHasRelationHelpers")
-    # 2 名訪問の行で観察したのは result 1（O-D1a）だけ。ほかの返りは何も書かずに RPA へ回す
-    _check_relation_helpers(rel, True)
     base = t.edit_base_body(row, R, M)
     new_day = kp.ymd_slash(ym, d1)
     body = t.edit_base_body(row, R, M, list_day=new_day)
@@ -1048,6 +1047,16 @@ def move_edit_op(t, ym, uid, c, dry_run, *, psychiatric=False):
     if kp.staff_snapshot(body) != kp.staff_snapshot(base) or got.get("chargeStaff2Id1") != raw_before["chargeStaff2Id"]:
         raise _Fail(None, "staff_not_kept")
     psy_div = _psychiatric_check(got, psychiatric)
+    dh = t.ajax_json(POPUP + "doDisplayHelper/", body, what="doDisplayHelper")
+    kp.check_display_helper(dh)
+    kp.check_display_helper_one_row(dh["monthly"], new_day)
+    if any(sid != "-999" and kp.helper_entry(dh["monthly"], sid) is None
+           for sid in (got.get(f"chargeStaff{k}Id1", "-999") for k in (1, 2, 3))):
+        raise _Fail("staff_not_found", "staff_not_in_doDisplayHelper")
+    rel = t.ajax_json(LISTP + "ajaxCheckHasRelationHelpers/", [("idMonthlyDetails", idd), ("daySelected", str(d0))],
+                      what="ajaxCheckHasRelationHelpers")
+    # 2 名訪問の行で観察したのは result 1（O-D1a・O-D2）だけ。ほかの返りは何も書かずに RPA へ回す
+    _check_relation_helpers(rel, True)
     _validate(t, body)
     if dry_run:
         return _out("done", message="dry_run_validated")

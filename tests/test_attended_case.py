@@ -341,6 +341,13 @@ def test_t_d_moves_by_one_edit_then_revert_moves_back(tmp_path):
     (body,) = sent(kpk, REGIS)
     assert (body["listDayStr"], body["daySelected"], body["idMonthlyDetails"]) == ("2026/12/06", "5", "5001")
     assert step(steps, "precheck")[0]["ok"] is True and not any(n in text for n in NAMES)
+    # dry_run の送る列にも、画面（O-D2）と同じく新しい日の doDisplayHelper が出る（12/6 の T-D は無かった）
+    want = ["doDisplayHelper", "ajaxCheckHasRelationHelpers", "validateMonthlyService"]
+    assert [q["what"] for q in step(steps, "dryrun")[0]["requests"]] == want
+    dh, _, v = step(steps, "dryrun")[0]["requests"]
+    assert (dh["write"], dh["values"]["listDayStr"], dh["values"]["daySelected"]) == (False, "2026/12/06", "5")
+    assert (dh["fields"], dh["values"]) == (v["fields"], v["values"])  # 登録（validate）と同じ本文
+    assert [q["what"] for q in step(steps, "write")[0]["requests"]] == want + ["regisMonthlyShiftsFromPopup"]
 
     kpk2 = flow(edit_routes(before=TWO_ON6, first=ej2(day="6")), [TWO_ON6, TWO_BACK5],
                 {"5003": ej2(day="6"), "5004": ej2()})

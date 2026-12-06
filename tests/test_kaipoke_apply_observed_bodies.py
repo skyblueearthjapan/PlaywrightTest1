@@ -9,7 +9,9 @@
   O-H1：追加の窓で精神の 30 分ちょうど。本文 51 項目（inPopupEstimationTimeDivision=01）
   O-H2：35 分の行を 30 分に替える編集。本文 49 項目
   O-B1：2 名訪問の行から 2 人目を外す編集。本文 48 項目（O-B1b：印を付けた窓なら 49 項目）
-  O-D1a：2 名訪問の行の日だけを替える編集 1 回。本文 48 項目（doDisplayHelper なし）
+  O-D1a：2 名訪問の行の日だけを替える編集 1 回。本文 48 項目（記録は doDisplayHelper なし）
+  O-D2（12/6・docs/observations/2026-12-06/）：画面で日を替えて登録まで通した。新しい日を選んだときの
+        doDisplayHelper の本文は登録と同じ 48 項目 → ajaxCheckHasRelationHelpers → validate → 登録
 
 部品の流れ（edit_op・add_op）を作り物の通信で dry_run まで通し、validateMonthlyService に送った本文を、
 記録の登録の本文と項目の名前・順・値で比べる。職員の候補は試験の作り物（HELPERS）に替え、記録の職員 ID
@@ -210,7 +212,8 @@ def test_edit_remove_staff2_body_matches_recorded(tmp_path, monkeypatch, name, t
 
 
 def test_move_two_person_row_one_edit_body_matches_recorded_48_fields(tmp_path, monkeypatch):
-    """D（O-D1a）：日だけを替える編集 1 回。ajaxCheckHasRelationHelpers（元の日）→ validate、doDisplayHelper なし"""
+    """D（O-D1a）：日だけを替える編集 1 回。本文は記録の登録と同じ。doDisplayHelper（O-D2 で分かった）は
+    ajaxCheckHasRelationHelpers（元の日）の前"""
     monkeypatch.setitem(kap.HTTP_OBSERVED, "two_staff_move", True)
     es = entries("O-D1a_date_change_no_helper_register_blocked.json")
     (j,) = responses(es, "doEditPopup")
@@ -226,7 +229,7 @@ def test_move_two_person_row_one_edit_body_matches_recorded_48_fields(tmp_path, 
     d = res["details"][0]
     assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls, d
     p = [x[1] for x in kpk.calls]
-    assert DH not in p and REGIS not in p and p.index(REL) < p.index(VALIDATE)
+    assert REGIS not in p and p.index(DH) < p.index(REL) < p.index(VALIDATE)
     rec_rel = [e["body"]["form"] for e in es if e["decision"] != "response"
                and e.get("path", "").endswith("/ajaxCheckHasRelationHelpers/")][0]
     (sent_rel,) = [parse_qsl(x[2], keep_blank_values=True) for x in kpk.calls if x[1] == REL]
@@ -234,3 +237,52 @@ def test_move_two_person_row_one_edit_body_matches_recorded_48_fields(tmp_path, 
     got = validated_pairs(kpk)
     assert len(got) == 48 and dict(got)["listDayStr"] == "2026/12/09" and dict(got)["daySelected"] == "8"
     assert_same_as_recorded(got, registered(es))
+
+
+OBS2 = OBS.parent / "2026-12-06"
+
+
+def test_move_two_person_row_matches_screen_o_d2_with_display_helper(tmp_path, monkeypatch):
+    """D（O-D2）：画面が通した日の変更（12/30 → 12/31）と同じ順・同じ本文で送る。
+    doEditPopup → doDisplayHelper（新しい日の本文＝登録と同じ 48 項目）→ ajaxCheckHasRelationHelpers（元の日）
+    → validate。12/6 の T-D は doDisplayHelper を飛ばし、登録は通っても何も変わらなかった"""
+    monkeypatch.setitem(kap.HTTP_OBSERVED, "two_staff_move", True)
+    es = json.loads((OBS2 / "O-D2_two_staff_date_change_screen.json").read_text(encoding="utf-8"))["events"]
+    i0 = [i for i, e in enumerate(es) if e["decision"] == "passive" and e["path"].endswith("/doEditPopup/")][0]
+    i1 = [i for i, e in enumerate(es) if e["decision"] == "passive"
+          and e["path"].endswith("/regisMonthlyShiftsFromPopup/") and i > i0][0]
+    move = es[i0:i1 + 2]  # 日の変更の 1 回分（窓を開いてから登録の返りまで）
+    sends = [e for e in move if e["decision"] == "passive"]
+    assert [e["path"].rstrip("/").rsplit("/", 1)[1] for e in sends] == [
+        "doEditPopup", "doDisplayHelper", "ajaxCheckHasRelationHelpers", "validateMonthlyService",
+        "regisMonthlyShiftsFromPopup"]
+    rec = {e["path"].rstrip("/").rsplit("/", 1)[1]: [tuple(p) for p in e["body"]["form"]] for e in sends}
+    assert rec["doDisplayHelper"] == rec["validateMonthlyService"] == rec["regisMonthlyShiftsFromPopup"]
+    (j,) = responses(move, "doEditPopup")
+    (dh,) = responses(move, "doDisplayHelper")
+    (rel,) = responses(move, "ajaxCheckHasRelationHelpers")
+    # 記録の確認の文は伏せてある（<ja:59>）。O-D1 の 58 字の文（「8 日の…」）の日を 30 に替えた文と同じ長さ
+    shown = json.loads((OBS / "ui_state_b1_d1.json").read_text(encoding="utf-8"))["O-D1"]["ajaxCheckHasRelationHelpers"]
+    msg = shown["message"].replace("8 日", "30 日", 1)
+    assert rel == {"result": 1, "message": f"<ja:{len(msg)}>"}
+    r = edit_routes(first=adapt(j), before=page_html([plan_row("822782768", 30, "09:30 ～ 10:05",
+                                                               staff=("202", "201"))]))
+    r[DH] = adapt(dh)
+    r[REL] = dict(rel, message=msg)
+    kpk = FakeKaipoke(r)
+    c = corr(action="date_change", date_from="30", date_to="31", start_time_from="09:30", start_time_to="09:30",
+             end_time_from="10:05", end_time_to="10:05", staff1_from="高岡真由美", staff1_to="高岡真由美",
+             staff2_from="熊澤妙子", staff2_to="熊澤妙子", service_type=PSY)
+    res, rpa, _ = run(tmp_path, kpk, [c], dry_run=True)
+    d = res["details"][0]
+    assert (d["status"], d["engine"]) == ("success", "http") and not rpa.calls, d
+    p = [x[1] for x in kpk.calls]
+    assert REGIS not in p and p.index(DH) < p.index(REL) < p.index(VALIDATE)
+    (sent_dh,) = [parse_qsl(x[2], keep_blank_values=True) for x in kpk.calls if x[1] == DH]
+    (sent_rel,) = [parse_qsl(x[2], keep_blank_values=True) for x in kpk.calls if x[1] == REL]
+    assert sent_rel == rec["ajaxCheckHasRelationHelpers"] == [("idMonthlyDetails", "822782768"), ("daySelected", "30")]
+    got = validated_pairs(kpk)
+    assert len(got) == 48 and sent_dh == got
+    assert (dict(got)["listDayStr"], dict(got)["daySelected"]) == ("2026/12/31", "30")
+    assert_same_as_recorded(sent_dh, rec["doDisplayHelper"])
+    assert_same_as_recorded(got, rec["regisMonthlyShiftsFromPopup"])
