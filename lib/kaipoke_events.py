@@ -468,11 +468,13 @@ def _delete_args(d: dict) -> dict:
 
 
 def delete_by_key_op(t, read_week, *, date_str, staff_id, task_id, start, end, title, dry_run):
-    """/api/individual-tasks-apply の deletes の 1 件。週の画面で、同じ業務 ID がほかの日にもあれば送らない
-    （shared_detail：続いた日のイベントは、その日だけ消えるかまだ試していない）。番号の行が無ければ already。
+    """/api/individual-tasks-apply の deletes の 1 件。週の画面で、同じ業務 ID がほかの日か同じ日のほかの職員にも
+    あれば送らない（shared_detail：続いた日・複数の職員のイベントは、その行だけ消えるかまだ試していない）。
+    番号の行が無ければ already。
     開始・終了・名前がカイポケと違えば送らない（event_expect_mismatch）。合えば delete_event_op で消す"""
     tasks = _tasks(_week(t, read_week, date_str))
-    if any(x["kaipoke_task_id"] == task_id and x["date"] != date_str for x in tasks):
+    if any(x["kaipoke_task_id"] == task_id and (x["date"] != date_str or x["staff_kaipoke_id"] != staff_id)
+           for x in tasks):
         raise kap._Fail("shared_detail", "shared_detail")
     hits = [x for x in tasks if x["kaipoke_task_id"] == task_id and x["staff_kaipoke_id"] == staff_id
             and x["date"] == date_str]
@@ -633,7 +635,8 @@ def individual_tasks_apply_with_engine(rpa_run, items: list, *, headless: bool, 
                                        session=None, deletes=None, **kw) -> dict:
     """/api/individual-tasks-apply の入口。旗 engine.events_write が "http" でなければ rpa_run を今のまま呼ぶ。
     deletes（12/6）は旗 events_write に関わらず直接送る（今の RPA は削除を送れない。送るかは旗 events_delete）。
-    events_write が rpa のときは、削除を先に直接送り、止まらなければ items を今のまま rpa_run へ渡して返りを合わせる"""
+    events_write が rpa のときは、削除を先に直接送り、止まらなければ items を今のまま rpa_run へ渡して返りを合わせる。
+    rpa_run が例外で終わっても、削除の返りは捨てず、items を rpa_error の失敗として足して返す"""
     engine = engine or get_engine("events_write")
     if engine == "http":
         return run_individual_tasks_apply_http(items, deletes=deletes, session=session, log=log, **kw)
@@ -648,7 +651,14 @@ def individual_tasks_apply_with_engine(rpa_run, items: list, *, headless: bool, 
         return res
     if not items:
         return res
-    added = rpa_run(items, headless=headless)
+    try:
+        added = rpa_run(items, headless=headless)
+    except Exception as e:
+        log(f"individual-tasks-apply: 削除の後の RPA が失敗しました: {e}")
+        res["results"] += [{"external_ref": it.get("external_ref") if isinstance(it, dict) else None,
+                            "outcome": "failed", "reason": "rpa_error", "error": f"rpa_error:{e}"} for it in items]
+        res["total"] += len(items)
+        return res
     out = dict(added)
     out["results"] = res["results"] + list(added.get("results") or [])
     out["total"] = res["total"] + (added.get("total") or 0)

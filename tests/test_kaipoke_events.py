@@ -732,6 +732,8 @@ def test_delete_uses_key_not_staff_name():
     # 同じ業務 ID がほかの日にもある（続いた日のイベント）
     ([NEW, ("301", "2026-12-09", "9001", "13:00", "13:30", "勉強会")], "shared_detail"),
     ([NEW, ("302", "2026-12-10", "9001", "13:00", "13:30", "勉強会")], "shared_detail"),
+    # 同じ日に同じ業務 ID がほかの職員にもある（複数の職員のイベント）
+    ([NEW, ("302", "2026-12-08", "9001", "13:00", "13:30", "勉強会")], "shared_detail"),
     # カイポケ側の時刻・名前が控えと違う
     ([("301", "2026-12-08", "9001", "13:00", "14:00", "勉強会")], "event_expect_mismatch"),
     ([("301", "2026-12-08", "9001", "13:00", "13:30", "研修")], "event_expect_mismatch"),
@@ -813,6 +815,22 @@ def test_engine_rpa_with_deletes_stopped_does_not_call_rpa():
     assert [(r["outcome"], r["reason"]) for r in res["results"]] == [
         ("failed", "delete_not_verified"), ("failed", kap.NOT_ATTEMPTED)]
     assert res["stopped"] and res["total"] == 2
+
+
+def test_engine_rpa_with_deletes_rpa_error_keeps_delete_results():
+    ks.save_engine_config({"events_delete": "http"})
+
+    def rpa(items, headless):
+        raise RuntimeError("browser crashed")
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = kev.individual_tasks_apply_with_engine(rpa, [item()], headless=True, session=FakeSession(FakeConn(kpk)),
+                                                 deletes=[dele()], log=lambda *_: None, sleep=lambda s: None,
+                                                 read_week=Weeks(week_html([NEW]), week_html()))
+    assert [(r["external_ref"], r["outcome"], r["reason"]) for r in res["results"]] == [
+        ("del-1", "deleted", None), ("ev-1", "failed", "rpa_error")]
+    assert "browser crashed" in res["results"][1]["error"]
+    assert (res["ok"], res["total"]) == (1, 2)
+    assert [c[1] for c in kpk.calls] == [INIT, DEL]
 
 
 def test_engine_rpa_with_deletes_flag_off_still_calls_rpa_for_items():
