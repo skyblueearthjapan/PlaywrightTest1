@@ -231,7 +231,14 @@ async function cleanup(reason) {
   setTimeout(() => process.exit(0), 300);
 }
 
+// In PASSIVE mode the tab may be the person's own: only commands that cannot change the page run.
+const PASSIVE_ALLOWED = new Set(["screenshot", "front", "wait", "shutdown"]);
+
 async function runCommand(name, c) {
+  if (PASSIVE && !PASSIVE_ALLOWED.has(c.type)) {
+    fs.writeFileSync(path.join(DIR, "out", name), JSON.stringify({ refused: "refused_in_passive", type: c.type }, null, 1));
+    return;
+  }
   const out = { name, type: c.type };
   if (c.dialog) dialogMode = c.dialog;
   try {
@@ -288,19 +295,21 @@ async function main() {
   session = a.sessionId;
   if (!PASSIVE) await guard(session);
   await send("Network.enable", {}, session);
-  await send("Network.setBypassServiceWorker", { bypass: true }, session);
+  // The person's own tab keeps its service worker as it is.
+  if (!ATTACH) await send("Network.setBypassServiceWorker", { bypass: true }, session);
   await send("Page.enable", {}, session);
   await send("Runtime.enable", {}, session);
-  if (!ATTACH) await send("Page.addScriptToEvaluateOnNewDocument", { source: PRELUDE }, session);
+  if (!PASSIVE) await send("Page.addScriptToEvaluateOnNewDocument", { source: PRELUDE }, session);
   await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: !PASSIVE, flatten: true }, session);
-  // self-test: a POST outside the allow-list must be blocked. The path does not exist on the server,
-  // so even a failed guard would send nothing that writes.
   if (PASSIVE) {
     fs.writeFileSync(path.join(DIR, "ready.json"), JSON.stringify({ guarded: false, passive: true, t: new Date().toISOString() }));
+  } else {
+    // self-test: a POST outside the allow-list must be blocked. The path does not exist on the server,
+    // so even a failed guard would send nothing that writes.
+    const st = await evalJs(`fetch('${ORIGIN}/observe-selftest-nonexistent', {method:'POST', mode:'no-cors', body:'selftest=1'}).then(()=> 'SENT').catch(()=> 'BLOCKED')`);
+    fs.writeFileSync(path.join(DIR, "ready.json"), JSON.stringify({ guarded: true, selftest: st.value, t: new Date().toISOString() }));
+    if (st.value !== "BLOCKED") { await cleanup("selftest_failed"); return; }
   }
-  const st = PASSIVE ? { value: "BLOCKED" } : await evalJs(`fetch('${ORIGIN}/observe-selftest-nonexistent', {method:'POST', mode:'no-cors', body:'selftest=1'}).then(()=> 'SENT').catch(()=> 'BLOCKED')`);
-  if (!PASSIVE) fs.writeFileSync(path.join(DIR, "ready.json"), JSON.stringify({ guarded: true, selftest: st.value, t: new Date().toISOString() }));
-  if (st.value !== "BLOCKED") { await cleanup("selftest_failed"); return; }
 
   for (const sig of ["SIGINT", "SIGTERM", "SIGBREAK"]) process.on(sig, () => cleanup(sig));
   process.on("uncaughtException", (e) => { logNet({ decision: "fatal", err: String(e) }); cleanup("exception"); });
