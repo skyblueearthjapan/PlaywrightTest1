@@ -950,7 +950,7 @@ def api_export_result():
 def api_individual_tasks():
     """個別業務(イベント)取得 API — read-only・非同期モード対応 (~60-90s)
 
-    職員スケジュール画面(週間)から btnIndividual 行をパースして返す。
+    職員スケジュール画面(週間)から個別業務 (onclick が showIndividualEdit の行) をパースして返す。
     カイポケへの書込は一切しない。CareFlow「イベント取り込み」の取得側。
 
     payload: { "date": "YYYY-MM-DD"(必須・この日を含む週を取得),

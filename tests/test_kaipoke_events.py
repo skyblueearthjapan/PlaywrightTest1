@@ -40,8 +40,17 @@ def _env(monkeypatch, tmp_path):
 # 作り物の画面
 # -----------------------------------------------------------------------------
 
-def week_html(events=(), token="w" * 40, dates=WEEK, staff=STAFF):
-    """職員スケジュール（週・全職員）。events = [(職員ID, 日付, 個別業務ID, 開始, 終了, 名前)]"""
+def overlap_anchor(ym, tid, day, sid, s, e, title):
+    """患者様の訪問と時間が重なるイベント（12/7 本番の形：btnIndividual が無く、時刻と名前が color05）"""
+    return (f'<a href="javascript:void(0)" onclick="\n    beforeShowPopup();\n    showIndividualEdit(\n'
+            f"      {ym},\n      '01',\n      {tid},\n      {day},\n      {sid}\n    );\n  \" "
+            f'class="tw-leading-relaxed ">\n  <span class="targetTime color05">\n    {s}～{e}\n  </span>\n  <br>\n'
+            f'  <span class="targetPerson color05 tw-ml-2.5">{title}</span>\n</a>')
+
+
+def week_html(events=(), token="w" * 40, dates=WEEK, staff=STAFF, overlap=()):
+    """職員スケジュール（週・全職員）。events = [(職員ID, 日付, 個別業務ID, 開始, 終了, 名前)]。
+    overlap に入れた個別業務 ID は、患者様の訪問と重なるイベントの形（btnIndividual なし）で描く"""
     head = ('<table id="weeklyShifts"><thead><tr><th></th>'
             + "".join(f'<th><a href="?day={d.replace("-", "")}">x</a></th>' for d in dates) + "</tr></thead></table>")
     rows = ""
@@ -49,6 +58,7 @@ def week_html(events=(), token="w" * 40, dates=WEEK, staff=STAFF):
         cells = ""
         for d in dates:
             cells += "<td>" + "".join(
+                overlap_anchor(d[:7].replace("-", ""), tid, int(d[8:]), sid, s, e, title) if tid in overlap else
                 f'<a class="btn btnIndividual" onclick="showIndividualEdit({d[:7].replace("-", "")}, \'01\', {tid}, '
                 f'{int(d[8:])}, {sid})"><span class="targetTime">{s}～{e}</span>'
                 f'<span class="targetPerson">{title}</span></a>'
@@ -882,3 +892,36 @@ def test_api_deletes_only_is_accepted_and_reaches_engine(monkeypatch):
 def test_api_rejects_empty_or_bad_payload(monkeypatch, body):
     r, got = _post_tasks_apply(monkeypatch, body)
     assert r.status_code == 400 and got == []
+
+
+# -----------------------------------------------------------------------------
+# 患者様の訪問と時間が重なるイベント（12/7 本番：btnIndividual が無く color05）
+# -----------------------------------------------------------------------------
+
+def test_add_post_check_finds_overlapping_event():
+    weeks = Weeks(week_html(), week_html([NEW], overlap={"9001"}))
+    kpk = FakeKaipoke({INIT: popup_html(), ADD: ADDED})
+    res = run(kpk, [item()], weeks)
+    assert res["results"] == [{"external_ref": "ev-1", "outcome": "added", "external_key": "9001:301:2026-12-08"}]
+
+
+def test_add_duplicate_check_sees_overlapping_event():
+    kpk = FakeKaipoke({})
+    res = run(kpk, [item()], Weeks(week_html([NEW], overlap={"9001"})))
+    assert res["results"] == [{"external_ref": "ev-1", "outcome": "skipped_duplicate",
+                               "external_key": "9001:301:2026-12-08"}]
+    assert kpk.calls == []
+
+
+def test_delete_by_key_deletes_overlapping_event_not_already_gone():
+    ks.save_engine_config({"events_delete": "http"})
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    res = run(kpk, [], Weeks(week_html([NEW], overlap={"9001"}), week_html()), deletes=[dele()])
+    assert res["results"] == [{"external_ref": "del-1", "outcome": "deleted", "reason": None}]
+    assert sent(kpk, DEL)[0]["bizhncMonthlyServiceDetailsInternalId"] == "9001"
+
+
+def test_delete_overlapping_event_still_present_after_write_is_unknown():
+    kpk = FakeKaipoke({INIT: edit_popup(), DEL: "x"})
+    out, sig = _delete(kpk, Weeks(week_html([NEW], overlap={"9001"})), False)
+    assert (out["o"], out["message"], sig) == ("unknown", "event_still_present", "unknown")

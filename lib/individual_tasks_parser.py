@@ -7,16 +7,20 @@ Playwright に依存せず HTML 文字列だけで動く (フィクスチャテ�
 抽出対象:
   * ヘッダ:  #weeklyShifts thead の <a href="...day=YYYYMMDD">  → 列⇔日付対応
   * 本体:    #scheduleShifts の <tr ... staff-id="...">
-             各 td 内の <a class="... btnIndividual" onclick="showIndividualEdit(
+             各 td 内の <a ... onclick="showIndividualEdit(
                yyyymm, '区分', 個別業務ID, 日, 職員内部ID)">
-               <span class="targetTime">HH:MM～HH:MM</span>
-               <span class="targetPerson">タイトル</span>
+               <span class="targetTime ...">HH:MM～HH:MM</span>
+               <span class="targetPerson ...">タイトル</span>
+             class は見ない。ふつうは "tw-leading-relaxed btnIndividual"（時刻は color01）だが、
+             同じ職員の患者様の訪問と時間が重なるイベントは btnIndividual が付かず、
+             時刻と名前が color05 になる（2026-12-07 本番で確認）。onclick で見分ける。
 
 冪等キー external_key = "{個別業務ID}:{職員内部ID}:{YYYY-MM-DD}"。
 個別業務IDは週パターン由来の予定だと複数日で同一になるため (2026-07-25 実測)、
 単独では一意にならない。複合キーで一意 (実データ23件で検証済み)。
 
-患者訪問 (showHNC097807Edit 系アンカー) は class が異なるため混入しない。
+患者訪問 (showHNC097807Edit 系アンカー)・記録書Ⅱのアイコン (ico-records2.png) は
+onclick が showIndividualEdit ではないため混入しない。
 """
 
 from __future__ import annotations
@@ -33,10 +37,13 @@ _RE_HIDDEN_SPAN = re.compile(r'<span style="display: none;">.*?</span>', re.S)
 _RE_SPAN_TEXT = re.compile(r'<span>([^<]*)</span>')
 # td 境界
 _RE_TD_SPLIT = re.compile(r'<td\b')
-# 個別業務アンカー (class に btnIndividual トークンを含む <a> 全体・属性込み)
+# 個別業務アンカー (onclick が showIndividualEdit( の <a> 全体・属性込み)。class は見ない：
+# 患者様の訪問と時間が重なるイベントは btnIndividual が付かない (2026-12-07 本番)
 _RE_INDIVIDUAL_FULL = re.compile(
-    r'<a\b(?=[^>]*class="[^"]*\bbtnIndividual\b[^"]*")[^>]*>.*?</a>', re.S
+    r'<a\b(?=[^>]*\bonclick="[^"]*\bshowIndividualEdit\()[^>]*>.*?</a>', re.S
 )
+# 週の画面に個別業務のアンカーがあるか (0 件の守り用。<script> の関数定義には当たらない)
+RE_INDIVIDUAL_ONCLICK = re.compile(r'\bonclick="[^"]*\bshowIndividualEdit\(')
 _RE_EDIT_ARGS = re.compile(
     r"showIndividualEdit\(\s*(\d+)\s*,\s*'(\d+)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
     re.S,
