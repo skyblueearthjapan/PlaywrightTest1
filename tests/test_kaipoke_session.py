@@ -435,6 +435,75 @@ def test_events_op_login_page_is_session_lost(monkeypatch):
         ks.events_read_op("2026-12-07")(type("C", (), {"page": page2, "staff_schedule_url": ""})())
 
 
+class KaipokeWeekPage:
+    """職員スケジュールの画面の作り物。カイポケ側の予定（server）は画面を読み込み直したときだけ DOM に入る。"""
+    WEEK = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"]
+
+    def __init__(self, server):
+        self.server = server
+        self.url = "https://r.kaipoke.biz/bizhnc/staffSchedule/"
+        self.selected = "－"
+        self.current_date = "2026/12/07"
+        self.gotos = []
+        self.html = self._render()
+
+    def _render(self):
+        head = "".join(f'<th><a href="?day={d.replace("-", "")}">x</a></th>' for d in self.WEEK)
+        cells = "".join(
+            "<td>" + "".join(
+                f'<a class="btn btnIndividual" onclick="showIndividualEdit(202612, \'01\', {tid}, {int(d[8:])}, 301)">'
+                f'<span class="targetTime">{s}～{e}</span><span class="targetPerson">{t}</span></a>'
+                for (ed, tid, s, e, t) in self.server if ed == d) + "</td>" for d in self.WEEK)
+        return (f'<html><body><table id="weeklyShifts"><thead><tr><th></th>{head}</tr></thead></table>'
+                f'<table id="scheduleShifts"><tbody><tr staff-id="301"><th><span>山田</span><span>花子</span></th>{cells}</tr>'
+                "</tbody></table></body></html>")
+
+    def goto(self, url, timeout=None):
+        self.gotos.append(url)
+        self.html = self._render()
+
+    def wait_for_load_state(self, *a, **k):
+        pass
+
+    def wait_for_timeout(self, ms):
+        pass
+
+    def locator(self, sel):
+        page = self
+
+        class L:
+            def count(self):
+                return 1
+
+            def select_option(self, label):
+                page.selected = label
+                page.html = page._render()
+        return L()
+
+    def eval_on_selector(self, sel, js):
+        return self.selected if sel == "#staffSelected" else self.current_date
+
+    def evaluate(self, js, d):  # submitDate(0, ...)：週を切り替えて読み込み直す
+        self.current_date = d
+        self.html = self._render()
+
+    def content(self):
+        return self.html
+
+
+def test_events_op_reads_same_week_fresh_each_time():
+    """同じ週を続けて読んでも、間にカイポケで足した予定が見える（12/7 本番：古い画面のまま返った）"""
+    server = [("2026-12-08", 9001, "09:00", "10:00", "朝会")]
+    page = KaipokeWeekPage(server)
+    conn = type("C", (), {"page": page, "staff_schedule_url": ""})()
+    first = ks.events_read_op("2026-12-07")(conn)
+    assert [t["title"] for t in first["tasks"]] == ["朝会"]
+    server.append(("2026-12-09", 9002, "13:00", "14:00", "会議"))
+    second = ks.events_read_op("2026-12-07")(conn)
+    assert sorted(t["title"] for t in second["tasks"]) == ["会議", "朝会"]
+    assert page.gotos == [ks.STAFF_SCHEDULE_URL, ks.STAFF_SCHEDULE_URL]
+
+
 # -----------------------------------------------------------------------------
 # 振り分け（旗）
 # -----------------------------------------------------------------------------

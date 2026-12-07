@@ -453,11 +453,12 @@ def events_read_op(date_str: str):
         page = conn.page
         if is_login_page("", page.url or ""):
             raise SessionLost("events")
-        if page.locator("#staffSelected").count() == 0:
-            page.goto(conn.staff_schedule_url or STAFF_SCHEDULE_URL, timeout=REQUEST_TIMEOUT_MS)
-            page.wait_for_load_state("domcontentloaded")
-            if is_login_page(page.content(), page.url or ""):
-                raise SessionLost("events")
+        # 毎回開き直す。同じ週・全職員の画面のままだと read_week_tasks は読み込み直さず、
+        # 前に読んだ画面（間にカイポケで足した予定が無い）を返してしまう（12/7 本番）
+        page.goto(conn.staff_schedule_url or STAFF_SCHEDULE_URL, timeout=REQUEST_TIMEOUT_MS)
+        page.wait_for_load_state("domcontentloaded")
+        if is_login_page(page.content(), page.url or ""):
+            raise SessionLost("events")
         try:
             return read_week_tasks(page, date_str)
         except Exception:
