@@ -37,17 +37,21 @@ _RE_HIDDEN_SPAN = re.compile(r'<span style="display: none;">.*?</span>', re.S)
 _RE_SPAN_TEXT = re.compile(r'<span>([^<]*)</span>')
 # td 境界
 _RE_TD_SPLIT = re.compile(r'<td\b')
+# 本体の表 (#scheduleShifts)。パーサと 0 件の守りが同じ範囲を見るよう 1 つにまとめる
+_RE_SCHEDULE_TABLE = re.compile(r'id="scheduleShifts".*?</table>', re.S)
+# onclick の値 (二重引用符か単引用符)。本番は二重引用符 (引数に '01' を含むため)
+_ONCLICK_SHOW_EDIT = r'''\bonclick=(?:"[^"]*|'[^']*)\bshowIndividualEdit\('''
 # 個別業務アンカー (onclick が showIndividualEdit( の <a> 全体・属性込み)。class は見ない：
 # 患者様の訪問と時間が重なるイベントは btnIndividual が付かない (2026-12-07 本番)
 # 開きタグの中は「引用符で囲んだ値」か「> と引用符以外の文字」だけ (title="a>b" の > で切らない)
 _ATTRS = r'''(?:[^>"']|"[^"]*"|'[^']*')*'''
 _RE_INDIVIDUAL_FULL = re.compile(
-    r'<a\b(?=' + _ATTRS + r'?\bonclick="[^"]*\bshowIndividualEdit\()' + _ATTRS + r'>.*?</a>',
+    r'<a\b(?=' + _ATTRS + r'?' + _ONCLICK_SHOW_EDIT + r')' + _ATTRS + r'>.*?</a>',
     re.S,
 )
 # 個別業務のアンカーがあるか (0 件の守り用。<script> の関数定義には当たらない)。
 # 本体の表だけで使う (schedule_has_individual)
-RE_INDIVIDUAL_ONCLICK = re.compile(r'\bonclick="[^"]*\bshowIndividualEdit\(')
+RE_INDIVIDUAL_ONCLICK = re.compile(_ONCLICK_SHOW_EDIT)
 _RE_EDIT_ARGS = re.compile(
     r"showIndividualEdit\(\s*(\d+)\s*,\s*'(\d+)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
     re.S,
@@ -93,7 +97,7 @@ def _row_staff_name(row_html: str) -> str:
 
 def parse_staff_rows(html: str) -> list[dict]:
     """全職員表示の週の画面の職員の行 [{staff_kaipoke_id, staff_name}]（段階 5：名前から職員の内部 ID を引く）"""
-    m = re.search(r'id="scheduleShifts".*?</table>', html, re.S)
+    m = _RE_SCHEDULE_TABLE.search(html)
     if not m:
         raise ValueError("scheduleShifts table not found")
     parts = _RE_ROW_SPLIT.split(m.group(0))
@@ -106,7 +110,7 @@ def schedule_has_individual(html: str) -> bool:
 
     パーサと同じ表だけを見る。表の外の <script> が文字列でアンカーを組み立てていても当たらない。
     """
-    m = re.search(r'id="scheduleShifts".*?</table>', html, re.S)
+    m = _RE_SCHEDULE_TABLE.search(html)
     if not m:
         return False
     body = m.group(0)
@@ -128,7 +132,7 @@ def parse_individual_tasks(html: str) -> list[dict]:
     """
     dates = parse_header_dates(html)
 
-    m = re.search(r'id="scheduleShifts".*?</table>', html, re.S)
+    m = _RE_SCHEDULE_TABLE.search(html)
     if not m:
         raise ValueError("scheduleShifts table not found")
     body = m.group(0)
