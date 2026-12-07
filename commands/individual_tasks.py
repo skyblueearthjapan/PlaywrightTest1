@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from playwright.sync_api import sync_playwright
 
 from lib.common import create_browser_context, save_artifacts, setup_yoriyori_page
-from lib.individual_tasks_parser import RE_INDIVIDUAL_ONCLICK, parse_header_dates, parse_individual_tasks
+from lib.individual_tasks_parser import parse_header_dates, parse_individual_tasks, schedule_has_individual
 
 # 全職員表示のラベル (全角ハイフンマイナス U+FF0D)
 _ALL_STAFF_LABEL = "－"
@@ -116,8 +116,9 @@ def read_week_tasks(page, date_str: str) -> dict:
     tasks = parse_individual_tasks(html)
 
     # 0件時の防御: パーサ空振りと本当の0件を区別する
-    # (患者様の訪問と重なるイベントは btnIndividual が付かないので onclick で見る)
-    if not tasks and ("btnIndividual" in html or RE_INDIVIDUAL_ONCLICK.search(html)):
+    # (患者様の訪問と重なるイベントは btnIndividual が付かないので onclick で見る。
+    #  見るのはパーサと同じ #scheduleShifts の表だけ)
+    if not tasks and schedule_has_individual(html):
         raise RuntimeError(
             "個別業務 (btnIndividual / showIndividualEdit) が存在するのにパース結果が0件です"
             " (画面構造変更の疑い)"

@@ -39,10 +39,14 @@ _RE_SPAN_TEXT = re.compile(r'<span>([^<]*)</span>')
 _RE_TD_SPLIT = re.compile(r'<td\b')
 # 個別業務アンカー (onclick が showIndividualEdit( の <a> 全体・属性込み)。class は見ない：
 # 患者様の訪問と時間が重なるイベントは btnIndividual が付かない (2026-12-07 本番)
+# 開きタグの中は「引用符で囲んだ値」か「> と引用符以外の文字」だけ (title="a>b" の > で切らない)
+_ATTRS = r'''(?:[^>"']|"[^"]*"|'[^']*')*'''
 _RE_INDIVIDUAL_FULL = re.compile(
-    r'<a\b(?=[^>]*\bonclick="[^"]*\bshowIndividualEdit\()[^>]*>.*?</a>', re.S
+    r'<a\b(?=' + _ATTRS + r'?\bonclick="[^"]*\bshowIndividualEdit\()' + _ATTRS + r'>.*?</a>',
+    re.S,
 )
-# 週の画面に個別業務のアンカーがあるか (0 件の守り用。<script> の関数定義には当たらない)
+# 個別業務のアンカーがあるか (0 件の守り用。<script> の関数定義には当たらない)。
+# 本体の表だけで使う (schedule_has_individual)
 RE_INDIVIDUAL_ONCLICK = re.compile(r'\bonclick="[^"]*\bshowIndividualEdit\(')
 _RE_EDIT_ARGS = re.compile(
     r"showIndividualEdit\(\s*(\d+)\s*,\s*'(\d+)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
@@ -97,6 +101,18 @@ def parse_staff_rows(html: str) -> list[dict]:
             for i in range(1, len(parts) - 1, 2)]
 
 
+def schedule_has_individual(html: str) -> bool:
+    """本体の表 (#scheduleShifts) に個別業務のアンカーがあるか (0 件の守り用)。
+
+    パーサと同じ表だけを見る。表の外の <script> が文字列でアンカーを組み立てていても当たらない。
+    """
+    m = re.search(r'id="scheduleShifts".*?</table>', html, re.S)
+    if not m:
+        return False
+    body = m.group(0)
+    return "btnIndividual" in body or RE_INDIVIDUAL_ONCLICK.search(body) is not None
+
+
 def parse_individual_tasks(html: str) -> list[dict]:
     """HTML 全体から個別業務レコードを抽出する。
 
@@ -108,6 +124,7 @@ def parse_individual_tasks(html: str) -> list[dict]:
         ValueError: 画面構造が想定と異なる場合 (無言の空振り/ズレ取り込み防止)。
             - ヘッダ/本体テーブルが見つからない
             - onclick 引数の day と列日付が食い違う (列⇔日付対応のパース事故検知)
+            - showIndividualEdit の引数の形が読めない (画面構造の変更。task_id なしで足さない)
     """
     dates = parse_header_dates(html)
 
@@ -137,13 +154,18 @@ def parse_individual_tasks(html: str) -> list[dict]:
                 t = _RE_TIME.search(a_html)
                 title_m = _RE_TITLE.search(a_html)
                 title = _clean_text(title_m.group(1)) if title_m else ''
-                day_from_args = int(args.group(4)) if args else None
-                if day_from_args is not None and day_from_args != col_date.day:
+                if args is None:
+                    raise ValueError(
+                        f"showIndividualEdit arguments changed (page structure change?): "
+                        f"column {col_date} (staff={staff_name} title={title})"
+                    )
+                day_from_args = int(args.group(4))
+                if day_from_args != col_date.day:
                     raise ValueError(
                         f"day mismatch: onclick day={day_from_args} vs column {col_date} "
                         f"(staff={staff_name} title={title})"
                     )
-                task_id = args.group(3) if args else None
+                task_id = args.group(3)
                 tasks.append({
                     'staff_kaipoke_id': staff_id,
                     'staff_name': staff_name,
@@ -152,8 +174,6 @@ def parse_individual_tasks(html: str) -> list[dict]:
                     'end': _fmt_hhmm(t.group(2)) if t else None,
                     'title': title,
                     'kaipoke_task_id': task_id,
-                    'external_key': (
-                        f"{task_id}:{staff_id}:{col_date.isoformat()}" if task_id else None
-                    ),
+                    'external_key': f"{task_id}:{staff_id}:{col_date.isoformat()}",
                 })
     return tasks
