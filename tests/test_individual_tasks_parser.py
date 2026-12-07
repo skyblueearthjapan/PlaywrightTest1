@@ -113,3 +113,15 @@ def test_zero_guard_ignores_anchor_strings_built_outside_the_schedule_table():
     html = week("", script)
     assert parse_individual_tasks(html) == []
     assert not schedule_has_individual(html)
+
+
+def test_single_quoted_onclick_with_double_quoted_args_is_parsed():
+    """onclick が単引用符で、引数の '01' が二重引用符でも、表の中のイベントとして読む"""
+    single = OVERLAP.replace('onclick="', "onclick='", 1)
+    head, sep, tail = single.partition("onclick='")
+    body, close, rest = tail.partition('"')
+    single = head + sep + body.replace("'01'", '"01"') + "'" + rest
+    html = week(single)
+    assert schedule_has_individual(html)
+    tasks = parse_individual_tasks(html)
+    assert [(t["kaipoke_task_id"], t["title"]) for t in tasks] == [("823281824", "打ち合わせ")]

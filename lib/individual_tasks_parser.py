@@ -53,7 +53,7 @@ _RE_INDIVIDUAL_FULL = re.compile(
 # 本体の表だけで使う (schedule_has_individual)
 RE_INDIVIDUAL_ONCLICK = re.compile(_ONCLICK_SHOW_EDIT)
 _RE_EDIT_ARGS = re.compile(
-    r"showIndividualEdit\(\s*(\d+)\s*,\s*'(\d+)'\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
+    r"""showIndividualEdit\(\s*(\d+)\s*,\s*['"](\d+)['"]\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)""",
     re.S,
 )
 _RE_TIME = re.compile(
