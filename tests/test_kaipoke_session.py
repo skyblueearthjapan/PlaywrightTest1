@@ -7,6 +7,7 @@
 import datetime as _dt
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -663,3 +664,202 @@ def test_timed_out_call_is_skipped_if_not_started_and_busy_blocks_jobs(monkeypat
     assert ran == []  # 待ち切れた仕事は飛ばされた
     assert ks.connector_busy() is False
     s.shutdown()
+
+
+# -----------------------------------------------------------------------------
+# ブラウザが落ちたとき（12/10 夜：メモリ不足でブラウザが落ち、合図で止まって朝の CSV が 3 回待ち切れた）
+# -----------------------------------------------------------------------------
+
+class TargetClosedError(Exception):
+    """Playwright の TargetClosedError の作り物（型の名前で見分ける）"""
+
+
+class LiveBrowser(FakeBrowser):
+    """生きているかの印と disconnected の知らせを持つ作り物"""
+
+    def __init__(self):
+        super().__init__()
+        self.alive = True
+        self.on_lost = None
+
+    def is_alive(self):
+        return self.alive
+
+    def die(self, notify=True):
+        self.alive = False
+        if notify and self.on_lost:
+            self.on_lost()
+
+
+def make_live(**kw):
+    return ks.KaipokeSession(browser_factory=LiveBrowser, login_fn=kw.pop("login", None) or FakeLogin(),
+                             clock=kw.pop("clock", None) or Clock(), log=lambda m: None, **kw)
+
+
+def test_is_browser_gone():
+    assert ks.is_browser_gone(TargetClosedError("x"))
+    assert ks.is_browser_gone(Exception("Target page, context or browser has been closed"))
+    assert ks.is_browser_gone(Exception("Connection closed while reading from the driver"))
+    assert not ks.is_browser_gone(TimeoutError("Timeout 60000ms exceeded"))
+
+
+def test_heartbeat_target_closed_closes_session_and_next_read_relogins():
+    login = FakeLogin()
+    s = make(login=login)
+    s.read(lambda c: 1)
+    first = FakeBrowser.made[-1]
+    first.context.request.replies.append(TargetClosedError("Target page, context or browser has been closed"))
+    assert s.heartbeat() is False
+    st = s.status()
+    assert st["logged_in"] is False and st["closed_reason"] == "browser_lost"
+    assert st["last_error"] == "heartbeat:TargetClosedError" and first.closed
+    s.read(lambda c: 1)  # 次の仕事で新しいブラウザからログインし直す
+    assert login.calls == 2 and FakeBrowser.made[-1] is not first
+
+
+def test_heartbeat_with_dead_browser_closes_without_posting():
+    s = make_live()
+    s.read(lambda c: 1)
+    b = FakeBrowser.made[-1]
+    b.die(notify=False)
+    assert s.heartbeat() is False
+    assert b.context.request.posts == []  # 落ちたブラウザには送らない（送ると止まることがある）
+    assert s.status()["closed_reason"] == "browser_lost" and b.closed
+
+
+def test_heartbeat_transient_error_closes_on_second_in_a_row():
+    s = make()
+    s.read(lambda c: 1)
+    req = FakeBrowser.made[-1].context.request
+    req.replies.append(TimeoutError("t"))
+    assert s.heartbeat() is False and s.status()["logged_in"] is True
+    req.replies.append(FakeResp())  # 間に成功があれば数え直す
+    assert s.heartbeat() is True
+    req.replies.append(TimeoutError("t"))
+    assert s.heartbeat() is False and s.status()["logged_in"] is True
+    req.replies.append(TimeoutError("t"))
+    assert s.heartbeat() is False
+    st = s.status()
+    assert st["logged_in"] is False and st["closed_reason"] == "heartbeat_failed" and st["heartbeat_failures"] == 3
+
+
+def test_disconnected_event_marks_closed_and_next_call_relogins():
+    login = FakeLogin()
+    s = make_live(login=login)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        first = FakeBrowser.made[-1]
+        first.die()  # ブラウザの disconnected
+        st = s.status()
+        assert st["logged_in"] is False and st["closed_reason"] == "browser_disconnected"
+        assert s.call(lambda c: c.read(lambda _: 2), timeout=5) == 2
+        assert login.calls == 2 and first.closed and FakeBrowser.made[-1] is not first
+        assert s.status()["logged_in"] is True and s.status()["closed_reason"] is None
+    finally:
+        s.shutdown()
+
+
+def test_liveness_checked_before_call_relogins_instead_of_using_dead_browser():
+    login = FakeLogin()
+    s = make_live(login=login)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        first = FakeBrowser.made[-1]
+        first.die(notify=False)  # 知らせが来なくても、仕事の前に見て気づく
+        used = s.call(lambda c: c.read(lambda conn: conn.context), timeout=5)
+        assert used is not first.context and used is FakeBrowser.made[-1].context
+        assert first.closed and login.calls == 2
+    finally:
+        s.shutdown()
+
+
+def test_call_timeout_while_stuck_in_heartbeat_restarts_with_new_thread():
+    """12/10 の再現：合図が戻らずスレッドが止まる → 次の仕事は時間切れ → その次は新しいブラウザで動く"""
+    import threading
+    gate = threading.Event()
+    login, clock = FakeLogin(), Clock()
+    s = make_live(login=login, clock=clock)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        stuck_browser = FakeBrowser.made[-1]
+
+        class Hang:
+            def post(self, url, **kw):
+                gate.wait(5)
+                raise TargetClosedError("Target page, context or browser has been closed")
+
+        stuck_browser.context.request = Hang()
+        clock.t += ks.HEARTBEAT_INTERVAL_SEC
+        s.call(lambda c: None, timeout=5)  # この仕事の後の tick で合図を送り、そこで止まる（仕事の外）
+        with pytest.raises(ks.ConnectorError) as ei:
+            s.call(lambda c: c.read(lambda _: "x"), timeout=0.3)
+        assert ei.value.reason == "call_timeout" and ks.CALL_TIMEOUT_MSG in str(ei.value)
+        st = s.status()
+        assert st["logged_in"] is False and st["closed_reason"] == "call_timeout" and st["busy"] is False
+        # 次の仕事は新しいスレッドとブラウザで動く
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        assert login.calls == 2 and FakeBrowser.made[-1] is not stuck_browser
+        # 止まっていたスレッドが戻っても、新しい状態に触らず、自分のブラウザだけを閉じる
+        gate.set()
+        deadline = time.time() + 5
+        while not stuck_browser.closed and time.time() < deadline:
+            time.sleep(0.05)
+        assert stuck_browser.closed
+        assert s.status()["logged_in"] is True and not FakeBrowser.made[-1].closed
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_call_timeout_with_dead_browser_while_busy_is_abandoned():
+    import threading
+    gate, started = threading.Event(), threading.Event()
+    s = make_live()
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        b = FakeBrowser.made[-1]
+
+        def stuck(_s):
+            started.set()
+            gate.wait(5)
+
+        def go():
+            with pytest.raises(ks.ConnectorError):
+                s.call(stuck, timeout=0.5)
+
+        t = threading.Thread(target=go)
+        t.start()
+        assert started.wait(2)
+        b.die(notify=False)  # 仕事の途中でブラウザが落ちた（書き込みは重ならない）
+        t.join(5)
+        assert s.status()["busy"] is False and s.status()["closed_reason"] == "call_timeout"
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_call_timeout_with_live_browser_closes_after_the_job():
+    import threading
+    gate, started = threading.Event(), threading.Event()
+    login = FakeLogin()
+    s = make_live(login=login)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        b = FakeBrowser.made[-1]
+
+        def slow(_s):
+            started.set()
+            gate.wait(5)
+
+        t = threading.Thread(target=lambda: pytest.raises(ks.ConnectorError, s.call, slow, timeout=0.2))
+        t.start()
+        assert started.wait(2)
+        t.join(5)
+        assert s.status()["busy"] is True  # 生きているブラウザで動いている仕事とは重ねない
+        gate.set()
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        assert b.closed and login.calls == 2  # 終わったら閉じ、次の仕事で立ち上げ直した
+    finally:
+        gate.set()
+        s.shutdown()

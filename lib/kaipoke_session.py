@@ -50,8 +50,10 @@ STAFF_SCHEDULE_URL = BASE + "/bizhnc/staffSchedule/"
 HEARTBEAT_INTERVAL_SEC = 600      # 画面と同じ 10 分ごと（何もしないと 35〜65 分で切れる・合図ありで 70 分保てた）
 REQUEST_TIMEOUT_MS = 60000
 CALL_TIMEOUT_SEC = 600            # 1 件の仕事を待つ上限（ログイン 20〜26 秒＋読み取り）
+HEARTBEAT_MAX_FAILURES = 2       # 通信の失敗がこの回数続いたら閉じる（次の仕事でブラウザから立ち上げ直す）
 NIGHT_CLOSE_HOURS_JST = (23, 5)   # この間（23:00〜翌 5:00 JST）は、ジョブが無ければ閉じる
 JST = _dt.timezone(_dt.timedelta(hours=9))
+CALL_TIMEOUT_MSG = "ブラウザーが応答しないため、立ち上げ直します"
 
 # 段階 4（予定の反映 /api/apply）は行の種類ごとに旗を分ける（lib/kaipoke_apply.py）。段階 6 で 2 名訪問の行と
 # 請求区分の変更の旗を足した。12/5 に残りの RPA の旗（2 人目を足す・外す、2 名訪問の追加・日の変更・区分の変更、
@@ -148,6 +150,19 @@ def in_night_close(now: _dt.datetime) -> bool:
     return h >= start or h < end
 
 
+def is_browser_gone(e: BaseException) -> bool:
+    """ブラウザ・画面・context が無くなったときの例外か（12/10 夜にメモリ不足でブラウザが落ちた）。
+
+    Playwright の TargetClosedError（"Target page, context or browser has been closed"）と、
+    ドライバーとのつながりが切れたときの文（"Connection closed" など）を見る。
+    """
+    if type(e).__name__ == "TargetClosedError":
+        return True
+    msg = str(e).lower()
+    return any(k in msg for k in ("has been closed", "target closed", "browser closed",
+                                  "connection closed", "disconnected"))
+
+
 def _iso(ts):
     return _dt.datetime.fromtimestamp(ts, tz=_dt.timezone.utc).isoformat() if ts else None
 
@@ -161,14 +176,31 @@ class _PlaywrightBrowser:
 
     def __init__(self):
         from playwright.sync_api import sync_playwright
+        self.disconnected = False
+        self.on_lost = None  # 接続が置く（ブラウザが落ちたらすぐ知らせる）
         self._pw = sync_playwright().start()
         try:
             self.browser = self._pw.firefox.launch(headless=True)
+            self.browser.on("disconnected", self._on_disconnected)
             self.context = self.browser.new_context()
             self.page = self.context.new_page()
         except Exception:
             self._pw.stop()
             raise
+
+    def _on_disconnected(self, *_):
+        self.disconnected = True
+        if self.on_lost:
+            with contextlib.suppress(Exception):
+                self.on_lost()
+
+    def is_alive(self) -> bool:
+        """手元の印だけを見る（通信しない）。落ちたブラウザに問い合わせると、返りが来ずに止まることがある"""
+        try:
+            return (not self.disconnected and self.browser.is_connected()
+                    and not self.page.is_closed())
+        except Exception:
+            return False
 
     def close(self):
         for fn in (lambda: self.context.close(), lambda: self.browser.close(), lambda: self._pw.stop()):
@@ -204,6 +236,12 @@ class KaipokeSession:
         self._state_lock = threading.Lock()
         self._busy = False
         self._jobs = 0  # 何件もの call にまたがるジョブ（段階 3 の月の実績）の数。0 でないと夜に閉じない
+        # 時間切れで見捨てたスレッドと分けるための世代。見捨てたスレッドは、戻っても状態とブラウザに触らない
+        self._gen = 0
+        self._tl = threading.local()
+        self._orphans = {}             # 世代 → 見捨てたスレッドのブラウザ（そのスレッドが戻ったら自分で閉じる）
+        self._close_after_job = False  # 時間切れの仕事が終わったら閉じる
+        self._hb_streak = 0            # 合図の通信の失敗が続いた回数
         # 専用のスレッドだけが触る
         self._b = None
         self._account = None
@@ -234,11 +272,11 @@ class KaipokeSession:
         box = {}
         self._q.put((fn, box, done))
         if not done.wait(timeout):
-            # まだ始まっていなければ飛ばさせる。動いている仕事は止められないので、
-            # 終わるまでは connector_busy() が真になり、次のジョブ（RPA を含む）を 409 にする
+            # まだ始まっていなければ飛ばさせる
             with self._state_lock:
                 box["cancelled"] = True
-            raise ConnectorError("call_timeout", f"{timeout}s")
+            self._on_call_timeout()
+            raise ConnectorError("call_timeout", f"{timeout}s・{CALL_TIMEOUT_MSG}")
         if "error" in box:
             raise box["error"]
         return box.get("value")
@@ -254,6 +292,40 @@ class KaipokeSession:
             with self._state_lock:
                 self._jobs -= 1
 
+    def _on_call_timeout(self):
+        """時間切れのあと、次の仕事が立ち上げ直せるようにする（12/10：落ちたブラウザへの合図で止まり、朝の CSV が 3 回待ち切れた）。
+
+        - 仕事が動いていて、ブラウザも生きている：止められないので、終わるまでは connector_busy() が真
+          （次のジョブ（RPA を含む）を 409 にする）。終わったらブラウザを閉じる。
+        - 仕事が動いていない（合図などで止まっている）か、ブラウザが落ちている：そのスレッドを見捨て、
+          次の仕事は新しいスレッドとブラウザで動かす。落ちたブラウザでは書き込みが重ならない。
+        """
+        with self._start_lock, self._state_lock:
+            if self._busy and (self._b is None or self._browser_alive()):
+                self._close_after_job = True
+                self._st["last_error"] = "call_timeout"
+                abandon = False
+            else:
+                old_gen = self._gen
+                self._gen += 1
+                if self._b is not None:
+                    self._orphans[old_gen] = self._b
+                self._b = None
+                self._account = None
+                self._busy = False
+                self._close_after_job = False
+                self._hb_streak = 0
+                old_q, self._q = self._q, queue.Queue()
+                with contextlib.suppress(queue.Empty):
+                    while True:  # 待っている仕事は新しいスレッドへ移す
+                        item = old_q.get_nowait()
+                        if item is not None:
+                            self._q.put(item)
+                self._thread = None
+                self._st.update(logged_in=False, closed_reason="call_timeout", last_error="call_timeout")
+                abandon = True
+        self._log(f"接続: {CALL_TIMEOUT_MSG}" + ("" if abandon else "（いまの仕事が終わってから）"))
+
     def shutdown(self, timeout: float = 30):
         if self._thread and self._thread.is_alive():
             self._q.put(None)
@@ -264,42 +336,67 @@ class KaipokeSession:
     def _ensure_thread(self):
         with self._start_lock:
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._worker, name="kaipoke-session", daemon=True)
+                self._thread = threading.Thread(target=self._worker, args=(self._q, self._gen),
+                                                name="kaipoke-session", daemon=True)
                 self._thread.start()
 
-    def _worker(self):
+    def _stale(self) -> bool:
+        """時間切れで見捨てたスレッドの中か"""
+        gen = getattr(self._tl, "gen", None)
+        return gen is not None and gen != self._gen
+
+    def _worker(self, q=None, gen=0):
+        q = q if q is not None else self._q
+        self._tl.gen = gen
         while True:
+            if self._stale():
+                break
             try:
-                item = self._q.get(timeout=self._wait_sec())
+                item = q.get(timeout=self._wait_sec())
             except queue.Empty:
+                if self._stale():
+                    break
                 try:
                     self.tick()
                 except Exception as e:  # noqa: BLE001（合図の失敗でスレッドを止めない）
-                    with self._state_lock:
-                        self._st["last_error"] = f"tick:{type(e).__name__}"
+                    self._set(last_error=f"tick:{type(e).__name__}")
                 continue
             if item is None:
                 self._close("shutdown")
                 return
             fn, box, done = item
             with self._state_lock:
-                if box.get("cancelled"):
+                if box.get("cancelled") or self._gen != gen:
+                    if self._gen != gen:
+                        box["error"] = ConnectorError("abandoned")
                     done.set()
                     continue
                 self._busy = True
             try:
+                self._check_alive()
                 box["value"] = fn(self)
             except BaseException as e:  # noqa: BLE001（呼んだ側へ渡す）
                 box["error"] = e
             finally:
                 with self._state_lock:
-                    self._busy = False
+                    if self._gen == gen:
+                        self._busy = False
                 done.set()
+            if self._stale():
+                break
+            if self._close_after_job:
+                self._close_after_job = False
+                self._close("call_timeout")
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001（合図の失敗でスレッドを止めない）
-                with self._state_lock:
-                    self._st["last_error"] = f"tick:{type(e).__name__}"
+                self._set(last_error=f"tick:{type(e).__name__}")
+        # 見捨てられた：自分のブラウザ（このスレッドで作ったもの）だけを閉じて終わる
+        with self._state_lock:
+            orphan = self._orphans.pop(gen, None)
+        if orphan is not None:
+            with contextlib.suppress(Exception):
+                orphan.close()
 
     def _wait_sec(self) -> float:
         if self._b is None:
@@ -309,7 +406,7 @@ class KaipokeSession:
 
     def tick(self):
         """仕事と仕事の間：夜は閉じる・期限が来ていれば合図を送る"""
-        if self._b is None:
+        if self._b is None or not self._check_alive():
             return
         now = _dt.datetime.fromtimestamp(self._clock(), tz=_dt.timezone.utc)
         if self._night_close and self._jobs == 0 and in_night_close(now):
@@ -323,22 +420,33 @@ class KaipokeSession:
         """POST /kaipokebiz/servlet/ajaxservlet function=session_heart_beat（返り {}・200）。
 
         ログインの画面が返ったら、ここではログインし直さずに閉じる（次のジョブがその中でログインする）。
+        ブラウザが落ちていたら閉じる（12/10：落ちたまま合図を送り続け、次の合図で止まった）。
+        通信の失敗は HEARTBEAT_MAX_FAILURES 回続いたら閉じる。
         """
         now = self._clock()
+        if not self._check_alive():
+            return False
         try:
-            resp = self._b.context.request.post(HEARTBEAT_URL, form={"function": "session_heart_beat"},
+            resp = self.context.request.post(HEARTBEAT_URL, form={"function": "session_heart_beat"},
                                                 headers={"X-Requested-With": "XMLHttpRequest",
                                                          "Referer": BASE + "/bizhnc/monthlyShiftsList/"},
                                                 timeout=REQUEST_TIMEOUT_MS)
             status, text, url = resp.status, resp.text(), getattr(resp, "url", "")
-        except Exception as e:  # 通信の失敗は 1 回では閉じない（次の合図でまた試す）
+        except Exception as e:
             self._set(last_heartbeat=now, last_heartbeat_ok=False,
                       heartbeat_failures=self._st["heartbeat_failures"] + 1,
                       last_error=f"heartbeat:{type(e).__name__}")
+            if is_browser_gone(e) or not self._browser_alive():
+                self._close("browser_lost")
+                return False
+            self._hb_streak += 1  # 通信の失敗は 1 回では閉じない（次の合図でまた試す）
+            if self._hb_streak >= HEARTBEAT_MAX_FAILURES:
+                self._close("heartbeat_failed")
             return False
         if status == 200 and not is_login_page(text, url):
             try:
                 json.loads(text or "{}")
+                self._hb_streak = 0
                 self._set(last_heartbeat=now, last_heartbeat_ok=True)
                 return True
             except ValueError:
@@ -352,15 +460,46 @@ class KaipokeSession:
 
     @property
     def context(self):
+        if self._stale():
+            raise ConnectorError("abandoned")
         return self._b.context
 
     @property
     def page(self):
+        if self._stale():
+            raise ConnectorError("abandoned")
         return self._b.page
+
+    def _browser_alive(self) -> bool:
+        """ブラウザが生きているか（手元の印だけ。is_alive を持たない作り物は生きているとみなす）"""
+        fn = getattr(self._b, "is_alive", None)
+        if self._b is None or fn is None:
+            return self._b is not None
+        try:
+            return bool(fn())
+        except Exception:
+            return False
+
+    def _check_alive(self) -> bool:
+        """ブラウザが落ちていたら閉じる（次のログインで立ち上げ直す）。ブラウザがあって生きていれば真"""
+        if self._b is None:
+            return False
+        if self._browser_alive():
+            return True
+        self._set(last_error="browser_lost")
+        self._close("browser_lost")
+        return False
+
+    def _on_browser_lost(self):
+        """ブラウザの disconnected の知らせ（Playwright の中から呼ばれるので、ここでは閉じずに印だけ）"""
+        self._set(logged_in=False, closed_reason="browser_disconnected", last_error="browser_disconnected")
+        self._log("接続: ブラウザが落ちました。次の仕事で立ち上げ直します")
 
     def ensure_login(self):
         """ログインしていなければログインする。アカウントが変わっていれば捨ててログインし直す。"""
         fp = account_fingerprint()
+        if self._b is not None:
+            self._check_alive()
         if self._b is not None and self._account != fp:
             self._log("接続: アカウントが変わったので、セッションを捨ててログインし直します")
             self._close("account_changed")
@@ -373,8 +512,15 @@ class KaipokeSession:
         self._login(account_fingerprint())
 
     def _login(self, fp: str):
+        if self._stale():
+            raise ConnectorError("abandoned")
+        if self._b is not None:
+            self._check_alive()
         if self._b is None:
             self._b = self._browser_factory()
+            with contextlib.suppress(Exception):
+                self._b.on_lost = self._on_browser_lost
+        self._hb_streak = 0
         self._set(logged_in=False)
         t0 = self._clock()
         try:
@@ -412,6 +558,8 @@ class KaipokeSession:
         return value
 
     def _close(self, reason: str):
+        if self._stale():
+            return
         if self._b is not None:
             with contextlib.suppress(Exception):
                 self._b.close()
@@ -421,6 +569,8 @@ class KaipokeSession:
         self._set(logged_in=False, closed_reason=reason)
 
     def _set(self, **kw):
+        if self._stale():
+            return
         with self._state_lock:
             self._st.update(kw)
 
