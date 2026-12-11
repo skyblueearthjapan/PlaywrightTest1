@@ -1160,7 +1160,7 @@ def _detail(user, c, status, reason=None, message=""):
     return d
 
 
-def _advise(msg):
+def advise(msg):
     """書いたか分からない文に、確かめるお願いを 1 回だけ添える。時間切れ（_step の "timeout"）の文は、
     もう WRITE_UNKNOWN_MSG を持つので添えない（2 回読ませない）"""
     return msg if WRITE_UNKNOWN_MSG in (msg or "") else f"{msg}（{UNKNOWN_ADVICE}）"
@@ -1181,7 +1181,7 @@ def _simple(user, c, out, fail_reason, unknown_reason, edit=False):
         return _detail(user, c, "skipped", "", "already_applied")
     if o == "unknown":
         return _detail(user, c, "error", unknown_reason, _unknown_msg(out["message"]) if edit
-                       else _advise(out['message']))
+                       else advise(out['message']))
     return _detail(user, c, "failed", out["reason"] or fail_reason, out["message"])
 
 
@@ -1281,7 +1281,7 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
         a, sig = _step(job, lambda t: add_op(t, ym, uid, *new, c.service_type, dry_run, staff2_name=s2t,
                                              psychiatric=o["psychiatric"]))
         if a["o"] == "unknown":
-            return D("error", "add_may_have_registered", _advise(a['message'])), sig
+            return D("error", "add_may_have_registered", advise(a['message'])), sig
         if a["o"] == "fail":
             return D("failed", "add_failed_nothing_deleted", a["message"]), sig
         if a["o"] == "already":
@@ -1298,7 +1298,7 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
             return D("failed", "old_row_remains_duplicate", "new_row_already_present"), None
         r, sig = _step(job, lambda t: delete_op(t, ym, uid, *old, dry_run, **old_kw))
         if r["o"] == "unknown":
-            return D("error", "delete_not_verified", _advise(f"new_row_added; {r['message']}")), sig
+            return D("error", "delete_not_verified", advise(f"new_row_added; {r['message']}")), sig
         if r["o"] == "fail":
             reason = "old_row_remains_ambiguous" if r.get("why") == "ambiguous_entry" else "old_row_remains_duplicate"
             return D("failed", reason, r["message"]), sig
@@ -1307,7 +1307,7 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
     # 同じキー：消す → 足す → だめなら元を足し直す
     r, sig = _step(job, lambda t: delete_op(t, ym, uid, *old, dry_run, **old_kw))
     if r["o"] == "unknown":
-        return D("error", "delete_not_verified", _advise(r['message'])), sig
+        return D("error", "delete_not_verified", advise(r['message'])), sig
     if r["o"] == "fail":
         return D("failed", r["reason"] or "delete_error", r["message"]), sig
     a, sig = _step(job, lambda t: add_op(t, ym, uid, *new, c.service_type, dry_run, check_existing=False,
@@ -1315,7 +1315,7 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
     if a["o"] == "done":
         return D("success"), None
     if a["o"] == "unknown":
-        return D("error", "add_may_have_registered", _advise(a['message'])), sig
+        return D("error", "add_may_have_registered", advise(a['message'])), sig
     back = c.service_type_from or c.service_type
     if grade and not (c.service_type_from or "").strip():
         # 今の RPA と同じ：元の区分が分からないまま足し直さない（classify が外すので、ここには来ない）
@@ -1325,7 +1325,7 @@ def move(job, ym, uid, user, c, dry_run, grade=False):
     if b["o"] == "done":
         return D("failed", "grade_change_rollback" if grade else "add_failed_rolled_back", a["message"]), sig
     if b["o"] == "unknown":
-        return D("error", "add_failed_row_lost", _advise(f"rollback: {b['message']}")), sig2
+        return D("error", "add_failed_row_lost", advise(f"rollback: {b['message']}")), sig2
     return D("failed", "add_failed_row_lost", f"{a['message']} / rollback: {b['message']}"), sig2 or sig
 
 

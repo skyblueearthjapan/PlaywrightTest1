@@ -58,6 +58,7 @@ JST = _dt.timezone(_dt.timedelta(hours=9))
 WRITE_UNKNOWN_MSG = "カイポケに途中まで書いた可能性があります。画面で確かめてください。"
 CALL_TIMEOUT_MSG = "ブラウザーが応答しないため、立ち上げ直します。書き込みの途中だったときは、" + WRITE_UNKNOWN_MSG
 ABANDONED_MSG = "前のブラウザーが応答しなかったため、この仕事は動かしていません。もう一度お試しください"
+SESSION_CLOSED_MSG = "接続を閉じた後のため、この仕事は動かしていません（ブラウザーは立ち上げません）"
 BUSY_TIMEOUT_MAX = 2              # 生きているブラウザで仕事が止まったまま、時間切れがこの回数続いたら見捨てる
 # 1 回目の時間切れの後は connector_busy() が真で API が 409 を返し、2 回目の時間切れが来ない。そこで 1 回目に
 # 見張りを置き、同じ仕事がこの時間（その call の待ち時間。CALL_TIMEOUT_SEC より短くしない）の後も動いていたら見捨てる
@@ -362,6 +363,8 @@ class KaipokeSession:
         done = threading.Event()
         box = {}
         with self._start_lock:  # 列の入れ替え（時間切れ）と重ならないように、スレッドの用意と入れるのを一度に
+            if self._closed:  # shutdown の後は新しいスレッドもブラウザも立ち上げない
+                raise ConnectorError("session_closed", SESSION_CLOSED_MSG)
             self._ensure_thread_locked()
             self._q.put((fn, box, done))
         if not done.wait(timeout) and not self._on_call_timeout(timeout, done=done, box=box):

@@ -1405,6 +1405,17 @@ def test_after_shutdown_timeouts_and_watchdog_do_nothing(monkeypatch):
     assert not worker.is_alive()  # 仕事の後に終わりの印を受け取って終わった
 
 
+def test_call_after_shutdown_raises_without_new_thread_or_browser():
+    s = make()
+    s.call(lambda c: c.read(lambda _: 1), timeout=5)
+    s.shutdown(timeout=5)
+    opened, ran = len(FakeBrowser.made), []
+    with pytest.raises(ks.ConnectorError) as ei:
+        s.call(lambda c: ran.append(1), timeout=5)
+    assert ei.value.reason == "session_closed"
+    assert ran == [] and len(FakeBrowser.made) == opened  # 仕事もブラウザーも動かしていない
+    assert s._thread is None or not s._thread.is_alive()  # 新しいスレッドを立てていない
+
 def test_abandon_moves_shutdown_sentinel_to_new_queue():
     s = make_live()
     with s._start_lock, s._state_lock:
