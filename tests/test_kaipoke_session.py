@@ -7,6 +7,7 @@
 import datetime as _dt
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -341,7 +342,6 @@ def test_tick_without_browser_does_nothing():
 # -----------------------------------------------------------------------------
 
 def test_call_runs_on_one_dedicated_thread():
-    import threading
     s = make()
     try:
         names = [s.call(lambda c: (c.read(lambda _: 0), threading.current_thread().name)[1]) for _ in range(3)]
@@ -639,9 +639,27 @@ def test_config_engine_get_and_post(client, monkeypatch):
     assert ks.load_engine_config() == {**ALL_RPA, "export": "http"}
 
 
+def call_in_thread(s, fn, timeout):
+    """別のスレッドで s.call を動かす。結果は box に入れ、試験の側で join の後に確かめる
+    （スレッドの中の pytest.raises は試験を落とせないため）"""
+    box = {}
+
+    def run():
+        try:
+            box["value"] = s.call(fn, timeout=timeout)
+        except BaseException as e:  # noqa: BLE001
+            box["error"] = e
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    return t, box
+
+
+def _reason_of(box):
+    return getattr(box.get("error"), "reason", None)
+
+
 def test_timed_out_call_is_skipped_if_not_started_and_busy_blocks_jobs(monkeypatch):
     """レビュー指摘：時間切れの仕事が後で動かない・動いている間は connector_busy が真"""
-    import threading
     s = make()
     gate, started = threading.Event(), threading.Event()
     ran = []
@@ -651,19 +669,23 @@ def test_timed_out_call_is_skipped_if_not_started_and_busy_blocks_jobs(monkeypat
         gate.wait(5)
         return "slow"
 
-    t = threading.Thread(target=lambda: pytest.raises(ks.ConnectorError, s.call, slow, timeout=0.2))
-    t.start()
-    assert started.wait(2)
-    with pytest.raises(ks.ConnectorError):
-        s.call(lambda _s: ran.append("queued"), timeout=0.2)  # 前の仕事の後ろで待ち切れ
-    monkeypatch.setattr(ks, "_session", s)
-    assert ks.connector_busy() is True
-    gate.set()
-    t.join(5)
-    assert s.call(lambda _s: "next", timeout=5) == "next"
-    assert ran == []  # 待ち切れた仕事は飛ばされた
-    assert ks.connector_busy() is False
-    s.shutdown()
+    try:
+        t, box = call_in_thread(s, slow, 0.2)
+        assert started.wait(2)
+        t.join(5)
+        assert not t.is_alive() and _reason_of(box) == "call_timeout"
+        monkeypatch.setattr(ks, "_session", s)
+        assert ks.connector_busy() is True  # 1 回目の時間切れでは、動いている仕事と重ねない
+        t2, box2 = call_in_thread(s, lambda _s: ran.append("queued"), 0.2)  # 前の仕事の後ろで待ち切れ
+        t2.join(5)
+        assert not t2.is_alive() and _reason_of(box2) == "call_timeout"
+        gate.set()
+        assert s.call(lambda _s: "next", timeout=5) == "next"
+        assert ran == []  # 待ち切れた仕事は飛ばされた
+        assert ks.connector_busy() is False
+    finally:
+        gate.set()
+        s.shutdown()
 
 
 # -----------------------------------------------------------------------------
@@ -698,8 +720,9 @@ def make_live(**kw):
 
 def test_is_browser_gone():
     assert ks.is_browser_gone(TargetClosedError("x"))
-    assert ks.is_browser_gone(Exception("Target page, context or browser has been closed"))
-    assert ks.is_browser_gone(Exception("Connection closed while reading from the driver"))
+    # 文の言葉では決めない（ブラウザの生死は印で見る）
+    assert not ks.is_browser_gone(Exception("Target page, context or browser has been closed"))
+    assert not ks.is_browser_gone(Exception("Connection closed while reading from the driver"))
     assert not ks.is_browser_gone(TimeoutError("Timeout 60000ms exceeded"))
 
 
@@ -775,7 +798,6 @@ def test_liveness_checked_before_call_relogins_instead_of_using_dead_browser():
 
 def test_call_timeout_while_stuck_in_heartbeat_restarts_with_new_thread():
     """12/10 の再現：合図が戻らずスレッドが止まる → 次の仕事は時間切れ → その次は新しいブラウザで動く"""
-    import threading
     gate = threading.Event()
     login, clock = FakeLogin(), Clock()
     s = make_live(login=login, clock=clock)
@@ -812,7 +834,6 @@ def test_call_timeout_while_stuck_in_heartbeat_restarts_with_new_thread():
 
 
 def test_call_timeout_with_dead_browser_while_busy_is_abandoned():
-    import threading
     gate, started = threading.Event(), threading.Event()
     s = make_live()
     try:
@@ -823,15 +844,11 @@ def test_call_timeout_with_dead_browser_while_busy_is_abandoned():
             started.set()
             gate.wait(5)
 
-        def go():
-            with pytest.raises(ks.ConnectorError):
-                s.call(stuck, timeout=0.5)
-
-        t = threading.Thread(target=go)
-        t.start()
+        t, box = call_in_thread(s, stuck, 0.5)
         assert started.wait(2)
         b.die(notify=False)  # 仕事の途中でブラウザが落ちた（書き込みは重ならない）
         t.join(5)
+        assert not t.is_alive() and _reason_of(box) == "call_timeout"
         assert s.status()["busy"] is False and s.status()["closed_reason"] == "call_timeout"
         assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
     finally:
@@ -840,7 +857,6 @@ def test_call_timeout_with_dead_browser_while_busy_is_abandoned():
 
 
 def test_call_timeout_with_live_browser_closes_after_the_job():
-    import threading
     gate, started = threading.Event(), threading.Event()
     login = FakeLogin()
     s = make_live(login=login)
@@ -852,10 +868,10 @@ def test_call_timeout_with_live_browser_closes_after_the_job():
             started.set()
             gate.wait(5)
 
-        t = threading.Thread(target=lambda: pytest.raises(ks.ConnectorError, s.call, slow, timeout=0.2))
-        t.start()
+        t, box = call_in_thread(s, slow, 0.2)
         assert started.wait(2)
         t.join(5)
+        assert not t.is_alive() and _reason_of(box) == "call_timeout"
         assert s.status()["busy"] is True  # 生きているブラウザで動いている仕事とは重ねない
         gate.set()
         assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
@@ -863,3 +879,260 @@ def test_call_timeout_with_live_browser_closes_after_the_job():
     finally:
         gate.set()
         s.shutdown()
+
+
+# -----------------------------------------------------------------------------
+# レビューの指摘（見捨てたスレッド・OS の側から止める・ふつうに閉じたとき）
+# -----------------------------------------------------------------------------
+
+class PidBrowser(LiveBrowser):
+    """ドライバーの pid を持つ作り物（本物は _PlaywrightBrowser.driver_pid）"""
+    next_pid = 4000
+
+    def __init__(self):
+        super().__init__()
+        PidBrowser.next_pid += 1
+        self.driver_pid = PidBrowser.next_pid
+
+
+def make_pid(kills, **kw):
+    return ks.KaipokeSession(browser_factory=PidBrowser, login_fn=kw.pop("login", None) or FakeLogin(),
+                             clock=kw.pop("clock", None) or Clock(), log=lambda m: None,
+                             kill_tree=lambda pid: kills.append(pid) or [pid], **kw)
+
+
+def _stick_in_heartbeat(s, clock, gate):
+    """合図が戻らずに専用スレッドが止まる形を作る（12/10 の再現）。止まったブラウザを返す"""
+    s.call(lambda c: c.read(lambda _: 1), timeout=5)
+    b = FakeBrowser.made[-1]
+
+    class Hang:
+        def post(self, url, **kw):
+            gate.wait(5)
+            raise TargetClosedError("Target page, context or browser has been closed")
+
+    b.context.request = Hang()
+    clock.t += ks.HEARTBEAT_INTERVAL_SEC
+    s.call(lambda c: None, timeout=5)  # この仕事の後の tick で合図を送り、そこで止まる
+    return b
+
+
+def test_second_queued_job_is_rescued_after_first_timeout():
+    """待っていた 2 件目は、次の call を待たずに新しいスレッドで動く"""
+    gate, clock = threading.Event(), Clock()
+    s = make_live(clock=clock)
+    try:
+        _stick_in_heartbeat(s, clock, gate)
+        t1, box1 = call_in_thread(s, lambda c: c.read(lambda _: "first"), 0.3)
+        time.sleep(0.05)
+        t2, box2 = call_in_thread(s, lambda c: c.read(lambda _: "second"), 5)
+        t1.join(5)
+        t2.join(5)
+        assert not t1.is_alive() and not t2.is_alive()
+        assert _reason_of(box1) == "call_timeout"
+        assert box2.get("value") == "second", box2
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_abandon_kills_driver_process_tree():
+    gate, clock, kills = threading.Event(), Clock(), []
+    s = make_pid(kills, clock=clock)
+    try:
+        stuck = _stick_in_heartbeat(s, clock, gate)
+        t, box = call_in_thread(s, lambda c: c.read(lambda _: "x"), 0.3)
+        t.join(5)
+        assert not t.is_alive() and _reason_of(box) == "call_timeout"
+        assert kills == [stuck.driver_pid]  # 止まったブラウザだけを止める
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        assert kills == [stuck.driver_pid]
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_busy_timeout_twice_abandons_and_kills():
+    """生きているブラウザで仕事が止まったまま、時間切れが 2 回続いたら見捨てて止める"""
+    gate, started, kills = threading.Event(), threading.Event(), []
+    s = make_pid(kills)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        b = FakeBrowser.made[-1]
+
+        def stuck(_s):
+            started.set()
+            gate.wait(5)
+
+        t1, box1 = call_in_thread(s, stuck, 0.2)
+        assert started.wait(2)
+        t1.join(5)
+        assert not t1.is_alive() and _reason_of(box1) == "call_timeout"
+        assert s.status()["busy"] is True and kills == []
+        t2, box2 = call_in_thread(s, lambda c: "queued", 0.2)
+        t2.join(5)
+        assert not t2.is_alive() and _reason_of(box2) == "call_timeout"
+        st = s.status()
+        assert st["busy"] is False and st["closed_reason"] == "call_timeout"
+        assert kills == [b.driver_pid]
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        assert FakeBrowser.made[-1] is not b
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_stale_thread_late_close_does_not_clear_new_browser():
+    """閉じている途中で見捨てられたスレッドが戻っても、新しいブラウザを消さない"""
+    gate, entered = threading.Event(), threading.Event()
+    s = make_live()
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        old = FakeBrowser.made[-1]
+
+        def hanging_close():
+            old.alive = False  # 閉じる途中で止まる（落ちたブラウザ）
+            entered.set()
+            gate.wait(5)
+            old.closed = True
+
+        old.close = hanging_close
+        t, box = call_in_thread(s, lambda c: c._close("test"), 0.3)
+        assert entered.wait(2)
+        t.join(5)
+        assert not t.is_alive() and _reason_of(box) == "call_timeout"
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        new = FakeBrowser.made[-1]
+        assert new is not old
+        gate.set()  # 見捨てたスレッドの _close が戻る
+        deadline = time.time() + 5
+        while not old.closed and time.time() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.1)
+        assert s._b is new and not new.closed and s.status()["logged_in"] is True
+        assert s.call(lambda c: c.read(lambda conn: conn.context), timeout=5) is new.context
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_close_while_replaced_keeps_new_browser():
+    s = make_live()
+    s.read(lambda c: 1)
+    old = FakeBrowser.made[-1]
+    other = LiveBrowser()
+
+    def close_and_replace():
+        old.closed = True
+        s._b = other  # 閉じている間にほかが入れ替えた
+
+    old.close = close_and_replace
+    s._close("x")
+    assert s._b is other
+
+
+class NotifyOnClose(LiveBrowser):
+    """閉じると disconnected を出す（本物の Playwright と同じ）"""
+
+    def close(self):
+        super().close()
+        if self.on_lost:
+            self.on_lost()
+
+
+def test_normal_close_is_not_reported_as_browser_disconnected():
+    s = ks.KaipokeSession(browser_factory=NotifyOnClose, login_fn=FakeLogin(), clock=Clock(), log=lambda m: None)
+    s.read(lambda c: 1)
+    s._close("night")
+    st = s.status()
+    assert st["closed_reason"] == "night" and st["last_error"] is None
+
+
+def test_playwright_browser_close_ignores_its_own_disconnected():
+    lost = []
+    pb = object.__new__(ks._PlaywrightBrowser)
+    pb.disconnected, pb._closing, pb.on_lost = False, False, lambda: lost.append(1)
+
+    class Closer:
+        def close(self):
+            pb._on_disconnected()
+
+    pb.context, pb.browser = Closer(), Closer()
+    pb._pw = type("P", (), {"stop": lambda self: None})()
+    pb.close()
+    assert lost == [] and pb.disconnected
+    pb2 = object.__new__(ks._PlaywrightBrowser)
+    pb2.disconnected, pb2._closing, pb2.on_lost = False, False, lambda: lost.append(2)
+    pb2._on_disconnected()  # 閉じていないときの知らせは伝える
+    assert lost == [2]
+
+
+def test_late_disconnected_of_old_browser_is_ignored():
+    s = make_live()
+    s.read(lambda c: 1)
+    old = FakeBrowser.made[-1]
+    cb = old.on_lost
+    s._close("x")
+    s.read(lambda c: 1)
+    cb()  # 閉じた古いブラウザの知らせ
+    assert s.status()["logged_in"] is True and s.status()["last_error"] is None
+
+
+def test_job_finished_at_timeout_returns_its_value(monkeypatch):
+    """ちょうど時間切れのときに終わっていた仕事は、その返りを返す"""
+    s = make()
+    real_wait = threading.Event.wait
+
+    def wait_then_miss(self, timeout=None):
+        real_wait(self, 5)
+        return False  # 時間切れと返るが、仕事はもう終わっている
+
+    try:
+        monkeypatch.setattr(threading.Event, "wait", wait_then_miss)
+        assert s.call(lambda c: "done", timeout=0.1) == "done"
+        monkeypatch.undo()
+        assert s.status()["closed_reason"] is None
+    finally:
+        monkeypatch.undo()
+        s.shutdown()
+
+
+def test_job_taken_by_abandoned_thread_gets_clear_reason():
+    s = make_live()
+    box, done = {}, threading.Event()
+    ran = []
+
+    class FlipQueue(ks.queue.Queue):
+        def get(self, *a, **k):
+            item = super().get(*a, **k)
+            s._gen = 1  # 仕事を取った直後に見捨てられた（時間切れ）
+            return item
+
+    q = FlipQueue()
+    q.put((lambda c: ran.append(1), box, done))
+    t = threading.Thread(target=s._worker, args=(q, 0), daemon=True)
+    t.start()
+    t.join(5)
+    assert not t.is_alive() and done.is_set() and ran == []
+    assert box["error"].reason == "abandoned" and "もう一度" in str(box["error"])
+
+
+def test_kill_process_tree_kills_descendants(tmp_path):
+    # 100（ドライバー）→ 200（Firefox）→ 300（中身）／ 999 は関係ない
+    for pid, ppid in ((100, 1), (200, 100), (300, 200), (999, 1)):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "stat").write_text(f"{pid} (name with ) paren) S {ppid} 1 1 0", encoding="utf-8")
+    (tmp_path / "self").mkdir()
+    sent = []
+    killed = ks.kill_process_tree(100, proc_root=str(tmp_path), kill=lambda p, sig: sent.append(p))
+    assert sorted(killed) == [100, 200, 300] and sent[0] == 100 and 999 not in sent
+
+
+def test_kill_process_tree_without_proc_kills_pid_only(tmp_path):
+    sent = []
+
+    def kill(p, sig):
+        sent.append(p)
+        raise ProcessLookupError()
+    assert ks.kill_process_tree(5, proc_root=str(tmp_path / "none"), kill=kill) == [] and sent == [5]
