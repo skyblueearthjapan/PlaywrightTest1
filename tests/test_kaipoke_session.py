@@ -1126,6 +1126,9 @@ def test_kill_process_tree_kills_descendants(tmp_path):
         d.mkdir()
         (d / "stat").write_text(f"{pid} (name with ) paren) S {ppid} 1 1 0", encoding="utf-8")
     (tmp_path / "100" / "cmdline").write_bytes(b"/ms-playwright/node\x00cli.js\x00run-driver\x00")
+    (tmp_path / "200" / "cmdline").write_bytes(b"/ms-playwright/firefox-1/firefox/firefox\x00-headless\x00")
+    (tmp_path / "300" / "cmdline").write_bytes(b"/ms-playwright/firefox-1/firefox/firefox\x00-contentproc\x00")
+    (tmp_path / "999" / "cmdline").write_bytes(b"/usr/bin/firefox\x00")
     (tmp_path / "self").mkdir()
     sent = []
     killed = ks.kill_process_tree(100, proc_root=str(tmp_path), kill=lambda p, sig: sent.append(p))
@@ -1150,6 +1153,7 @@ def test_busy_timeout_watchdog_abandons_while_api_returns_409(monkeypatch):
     gate, started, kills = threading.Event(), threading.Event(), []
     s = make_pid(kills)
     monkeypatch.setattr(ks, "_session", s)
+    monkeypatch.setattr(ks, "CALL_TIMEOUT_SEC", 0.2)  # 見張りの下限（既定 600 秒）を試しの長さに
     try:
         s.call(lambda c: c.read(lambda _: 1), timeout=5)
         b = FakeBrowser.made[-1]
@@ -1200,8 +1204,9 @@ def test_watchdog_does_nothing_when_the_job_finishes():
         s.shutdown()
 
 
-def test_stuck_in_browser_creation_kills_pending_driver_pid():
+def test_stuck_in_browser_creation_kills_pending_driver_pid(monkeypatch):
     """ブラウザの立ち上げ（launch）で止まった：_b は無いが、先に知らせたドライバーの pid を止める"""
+    monkeypatch.setattr(ks, "CALL_TIMEOUT_SEC", 0.2)
     gate, entered, kills = threading.Event(), threading.Event(), []
     made = []
 
@@ -1299,9 +1304,153 @@ def test_kill_process_tree_guards(tmp_path):
     (d / "cmdline").write_bytes(b"/bin/bash\x00")
     assert ks.kill_process_tree(500, proc_root=str(tmp_path), kill=kill) == []  # pid が使い回された別物
     assert ks.kill_process_tree(600, proc_root=str(tmp_path), kill=kill) == []  # もう無い
-    (d / "cmdline").write_bytes(b"/usr/lib/firefox/firefox\x00-headless\x00")
+    # Firefox・Chromium・素の node は根としては止めない（ドライバーの印だけ。ブラウザの印は子・孫にだけ）
+    for cmd in (b"/usr/lib/firefox/firefox\x00-headless\x00", b"/opt/chrome/chrome\x00", b"/usr/bin/node\x00app.js\x00"):
+        (d / "cmdline").write_bytes(cmd)
+        assert ks.kill_process_tree(500, proc_root=str(tmp_path), kill=kill) == []
+    (d / "cmdline").write_bytes(b"/ms-playwright/node\x00cli.js\x00run-driver\x00")
     assert ks.kill_process_tree(500, proc_root=str(tmp_path), kill=kill) == [500]
     assert sent == [500]
+
+
+def test_kill_process_tree_skips_children_that_are_not_browsers(tmp_path):
+    for pid, ppid, cmd in ((100, 1, b"/ms-playwright/node\x00cli.js\x00run-driver\x00"),
+                           (200, 100, b"/ms-playwright/chromium-1/chrome\x00"),
+                           (300, 100, b"/bin/sh\x00-c\x00x\x00"), (400, 300, b"/usr/bin/firefox\x00")):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        (d / "stat").write_text(f"{pid} (x) S {ppid} 1 1 0", encoding="utf-8")
+        (d / "cmdline").write_bytes(cmd)
+    sent = []
+    killed = ks.kill_process_tree(100, proc_root=str(tmp_path), kill=lambda p, sig: sent.append(p))
+    assert sorted(killed) == [100, 200]  # ブラウザでない子（300）とその先は止めない
+
+
+# -----------------------------------------------------------------------------
+# 3 回目のレビューの指摘（時間切れの判定を錠の中で・立ち上げの失敗・shutdown の後・見張りの下限）
+# -----------------------------------------------------------------------------
+
+def test_job_finishing_between_timeout_and_abandon_returns_value(monkeypatch):
+    """時間切れを見た後、_on_call_timeout が錠を取る前に仕事が終わった：見捨てずに返りを返す"""
+    kills = []
+    s = make_pid(kills)
+    s.call(lambda c: c.read(lambda _: 1), timeout=5)
+    b = FakeBrowser.made[-1]
+    gate = threading.Event()
+    real_wait = threading.Event.wait
+    real_on = s._on_call_timeout
+    main = threading.current_thread()
+
+    def wait_miss(self, timeout=None):
+        if threading.current_thread() is main and self is not gate:
+            return False  # 仕事が始まる前に時間切れと見た
+        return real_wait(self, timeout)
+
+    def late_on(timeout, done=None, box=None):
+        gate.set()  # ここで仕事を動かし、終わるのを待ってから錠を取る
+        real_wait(done, 5)
+        return real_on(timeout, done=done, box=box)
+
+    try:
+        monkeypatch.setattr(threading.Event, "wait", wait_miss)
+        monkeypatch.setattr(s, "_on_call_timeout", late_on)
+        assert s.call(lambda c: real_wait(gate, 5) and "done", timeout=0.1) == "done"
+        monkeypatch.undo()
+        assert kills == [] and s._b is b and s.status()["closed_reason"] is None
+        assert s._watchdog is None and s._busy_timeouts == 0
+    finally:
+        monkeypatch.undo()
+        gate.set()
+        s.shutdown()
+
+
+def test_launch_failure_after_driver_pid_clears_pending_pid():
+    seen = []
+
+    def factory(on_driver_pid=None):
+        on_driver_pid(8888)
+        seen.append(s._pending_pid)
+        raise RuntimeError("launch")
+
+    s = ks.KaipokeSession(browser_factory=factory, login_fn=FakeLogin(), clock=Clock(), log=lambda m: None)
+    with pytest.raises(RuntimeError):
+        s.read(lambda c: 1)
+    assert seen == [8888] and s._pending_pid is None
+
+
+def test_after_shutdown_timeouts_and_watchdog_do_nothing(monkeypatch):
+    gate, started, kills = threading.Event(), threading.Event(), []
+    monkeypatch.setattr(ks, "CALL_TIMEOUT_SEC", 30)  # 見張りは置いたまま、shutdown が来る
+    s = make_pid(kills)
+    s.call(lambda c: c.read(lambda _: 1), timeout=5)
+
+    def stuck(_s):
+        started.set()
+        gate.wait(5)
+
+    t, box = call_in_thread(s, stuck, 0.2)
+    assert started.wait(2)
+    t.join(5)
+    assert _reason_of(box) == "call_timeout"
+    gen, seq, worker, q = s._gen, s._job_seq, s._thread, s._q
+    s.shutdown(timeout=0.1)  # 仕事が止まったまま閉じる：終わりの印は列にある
+    assert s._closed and s._watchdog is None
+    s._on_watchdog(gen, seq)
+    assert s._on_call_timeout(0.1) is False
+    with s._start_lock, s._state_lock:
+        assert s._abandon_locked("call_timeout") == []
+    assert kills == [] and s._gen == gen and s._q is q and q.qsize() == 1  # 印を落としていない
+    gate.set()
+    worker.join(5)
+    assert not worker.is_alive()  # 仕事の後に終わりの印を受け取って終わった
+
+
+def test_abandon_moves_shutdown_sentinel_to_new_queue():
+    s = make_live()
+    with s._start_lock, s._state_lock:
+        s._q.put(None)
+        s._abandon_locked("call_timeout")
+        thread = s._thread
+    thread.join(5)
+    assert not thread.is_alive() and s.status()["closed_reason"] == "shutdown"
+
+
+def test_watchdog_waits_at_least_the_default_call_timeout(monkeypatch):
+    """短い待ち時間の call の時間切れでも、前で動く長い仕事を既定の待ち時間より早く見捨てない"""
+    made = []
+
+    class FakeTimer:
+        def __init__(self, delay, fn, args=()):
+            made.append(delay)
+            self.daemon = False
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(ks.threading, "Timer", FakeTimer)
+    gate, started = threading.Event(), threading.Event()
+    s = make_live()
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+
+        def long_write(_s):
+            started.set()
+            gate.wait(5)
+
+        t, box = call_in_thread(s, long_write, 0.1)
+        assert started.wait(2)
+        t.join(5)
+        assert _reason_of(box) == "call_timeout" and made == [ks.CALL_TIMEOUT_SEC]
+        with s._state_lock:
+            s._watchdog, s._busy_timeouts = None, 0
+        assert s._on_call_timeout(ks.CALL_TIMEOUT_SEC + 30) is False
+        assert made[-1] == ks.CALL_TIMEOUT_SEC + 30
+    finally:
+        gate.set()
+        s.shutdown()
 
 
 def test_abandon_without_driver_pid_is_logged():

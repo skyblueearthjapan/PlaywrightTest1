@@ -528,7 +528,7 @@ def _delete_loop(job, deletes, read_week, log):
             results.append({"external_ref": ref, "outcome": "already_gone", "reason": None})
         elif o == "unknown":
             results.append({"external_ref": ref, "outcome": "failed", "reason": DELETE_UNKNOWN_REASON,
-                            "error": f"{out['message']}（{ka.UNKNOWN_ADVICE}）"})
+                            "error": kap._advise(out['message'])})
         else:
             results.append({"external_ref": ref, "outcome": "failed", "reason": out["reason"] or "delete_error",
                             "error": out["message"] or out["reason"] or "failed"})
@@ -601,7 +601,7 @@ def run_individual_tasks_apply_http(items: list, *, deletes=None, session=None, 
                     results.append({"external_ref": ref, "outcome": "skipped_duplicate", "external_key": out["key"]})
                 elif o == "unknown":
                     results.append({"external_ref": ref, "outcome": "failed", "reason": UNKNOWN_REASON,
-                                    "error": f"{out['message']}（{ka.UNKNOWN_ADVICE}）"})
+                                    "error": kap._advise(out['message'])})
                 else:
                     results.append({"external_ref": ref, "outcome": "failed",
                                     "reason": out["reason"] or "register_failed",
@@ -723,7 +723,7 @@ def apply_event_row(job, month: str, c, dry_run: bool, read_week=read_week_html)
     if o == "already":
         return event_detail(c, "skipped", "", "already_applied"), sig
     if o == "unknown":
-        return event_detail(c, "error", UNKNOWN_REASON, f"{out['message']}（{ka.UNKNOWN_ADVICE}）"), sig
+        return event_detail(c, "error", UNKNOWN_REASON, kap._advise(out['message'])), sig
     if out["reason"] == "staff_not_found":
         return event_detail(c, "skipped", "staff_not_found", out["message"]), sig  # 今の RPA と同じ skipped
     return event_detail(c, "failed", out["reason"] or "register_failed", out["message"]), sig
@@ -757,7 +757,7 @@ def _apply_event_delete_row(job, month, c, dry_run, read_week):
     if o == "already":
         return event_detail(c, "skipped", "", "already_applied"), sig
     if o == "unknown":
-        return event_detail(c, "error", "delete_not_verified", f"{out['message']}（{ka.UNKNOWN_ADVICE}）"), sig
+        return event_detail(c, "error", "delete_not_verified", kap._advise(out['message'])), sig
     if out["reason"] == "staff_not_found":
         return event_detail(c, "skipped", "staff_not_found", out["message"]), sig  # 追加の行と同じ skipped
     return event_detail(c, "failed", out["reason"] or "delete_error", out["message"]), sig
