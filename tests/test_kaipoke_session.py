@@ -77,7 +77,7 @@ class FakePage:
 class FakeBrowser:
     made = []
 
-    def __init__(self):
+    def __init__(self, on_driver_pid=None):
         self.context = FakeContext()
         self.page = FakePage()
         self.closed = False
@@ -699,7 +699,7 @@ class TargetClosedError(Exception):
 class LiveBrowser(FakeBrowser):
     """生きているかの印と disconnected の知らせを持つ作り物"""
 
-    def __init__(self):
+    def __init__(self, on_driver_pid=None):
         super().__init__()
         self.alive = True
         self.on_lost = None
@@ -889,10 +889,12 @@ class PidBrowser(LiveBrowser):
     """ドライバーの pid を持つ作り物（本物は _PlaywrightBrowser.driver_pid）"""
     next_pid = 4000
 
-    def __init__(self):
+    def __init__(self, on_driver_pid=None):
         super().__init__()
         PidBrowser.next_pid += 1
         self.driver_pid = PidBrowser.next_pid
+        if on_driver_pid:
+            on_driver_pid(self.driver_pid)
 
 
 def make_pid(kills, **kw):
@@ -1123,6 +1125,7 @@ def test_kill_process_tree_kills_descendants(tmp_path):
         d = tmp_path / str(pid)
         d.mkdir()
         (d / "stat").write_text(f"{pid} (name with ) paren) S {ppid} 1 1 0", encoding="utf-8")
+    (tmp_path / "100" / "cmdline").write_bytes(b"/ms-playwright/node\x00cli.js\x00run-driver\x00")
     (tmp_path / "self").mkdir()
     sent = []
     killed = ks.kill_process_tree(100, proc_root=str(tmp_path), kill=lambda p, sig: sent.append(p))
@@ -1136,3 +1139,190 @@ def test_kill_process_tree_without_proc_kills_pid_only(tmp_path):
         sent.append(p)
         raise ProcessLookupError()
     assert ks.kill_process_tree(5, proc_root=str(tmp_path / "none"), kill=kill) == [] and sent == [5]
+
+
+# -----------------------------------------------------------------------------
+# 2 回目のレビューの指摘（見張り・立ち上げ中の pid・錠の中の done・止める前の確かめ）
+# -----------------------------------------------------------------------------
+
+def test_busy_timeout_watchdog_abandons_while_api_returns_409(monkeypatch):
+    """1 回目の時間切れの後は 409 で次の call が来ない。見張りが同じ仕事の止まりを見て見捨てる"""
+    gate, started, kills = threading.Event(), threading.Event(), []
+    s = make_pid(kills)
+    monkeypatch.setattr(ks, "_session", s)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+        b = FakeBrowser.made[-1]
+
+        def stuck(_s):
+            started.set()
+            gate.wait(10)
+
+        t, box = call_in_thread(s, stuck, 0.2)
+        assert started.wait(2)
+        t.join(5)
+        assert not t.is_alive() and _reason_of(box) == "call_timeout"
+        assert ks.WRITE_UNKNOWN_MSG in str(box["error"])
+        assert ks.connector_busy() is True and kills == []  # API はここで 409 を返す（次の call は来ない）
+        deadline = time.time() + 5
+        while ks.connector_busy() and time.time() < deadline:
+            time.sleep(0.02)
+        assert ks.connector_busy() is False  # 見張り（0.2 秒）が見捨てた
+        assert kills == [b.driver_pid] and s.status()["closed_reason"] == "call_timeout"
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        assert FakeBrowser.made[-1] is not b
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_watchdog_does_nothing_when_the_job_finishes():
+    gate, started, kills = threading.Event(), threading.Event(), []
+    login = FakeLogin()
+    s = make_pid(kills, login=login)
+    try:
+        s.call(lambda c: c.read(lambda _: 1), timeout=5)
+
+        def slow(_s):
+            started.set()
+            gate.wait(5)
+
+        t, box = call_in_thread(s, slow, 0.2)
+        assert started.wait(2)
+        t.join(5)
+        gate.set()  # 見張りより先に終わる
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+        time.sleep(0.4)  # 見張りの時間を過ぎても、新しい仕事・ブラウザに触らない
+        assert kills == [] and s.status()["logged_in"] is True and login.calls == 2
+        assert s._watchdog is None
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_stuck_in_browser_creation_kills_pending_driver_pid():
+    """ブラウザの立ち上げ（launch）で止まった：_b は無いが、先に知らせたドライバーの pid を止める"""
+    gate, entered, kills = threading.Event(), threading.Event(), []
+    made = []
+
+    def factory(on_driver_pid=None):
+        if not made:
+            made.append("hang")
+            on_driver_pid(7777)
+            entered.set()
+            gate.wait(10)
+            raise RuntimeError("launch")
+        return LiveBrowser(on_driver_pid)
+
+    s = ks.KaipokeSession(browser_factory=factory, login_fn=FakeLogin(), clock=Clock(), log=lambda m: None,
+                          kill_tree=lambda pid: kills.append(pid) or [pid])
+    try:
+        t, box = call_in_thread(s, lambda c: c.read(lambda _: "x"), 0.2)
+        assert entered.wait(2)
+        t.join(5)
+        assert _reason_of(box) == "call_timeout" and s.status()["busy"] is True
+        deadline = time.time() + 5
+        while s.status()["busy"] and time.time() < deadline:
+            time.sleep(0.02)
+        assert s.status()["busy"] is False and kills == [7777] and s._pending_pid is None
+        assert s.call(lambda c: c.read(lambda _: "ok"), timeout=5) == "ok"
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+class _HookLock:
+    """_state_lock の作り物：指定の時に、錠を放した直後で止まる（done.set と時間切れの取り合いの窓を開く）"""
+
+    def __init__(self, when):
+        self._lock = threading.Lock()
+        self._when = when
+        self.released = threading.Event()
+        self.fired = False
+
+    def acquire(self, *a, **k):
+        return self._lock.acquire(*a, **k)
+
+    def release(self):
+        self._lock.release()
+        if not self.fired and threading.current_thread().name == "kaipoke-session" and self._when():
+            self.fired = True
+            self.released.set()
+            time.sleep(0.3)  # 窓：仕事は終わり busy も下りた。前は done.set() がまだだった
+
+    __enter__ = acquire
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def test_job_done_between_lock_and_done_set_is_not_abandoned(monkeypatch):
+    """仕事の終わりで錠を放した直後に時間切れが来ても、終わった仕事の返りを返し、ブラウザを見捨てない"""
+    kills = []
+    s = make_pid(kills)
+    s.call(lambda c: c.read(lambda _: 1), timeout=5)
+    b = FakeBrowser.made[-1]
+    marker = []
+    hook = _HookLock(lambda: bool(marker) and not s._busy)
+    s._state_lock = hook
+    real_wait = threading.Event.wait
+    main = threading.current_thread()
+
+    def wait_until_window(self, timeout=None):
+        if threading.current_thread() is main and not hook.fired:
+            real_wait(hook.released, 5)
+            return False  # ちょうど窓の中で時間切れ
+        return real_wait(self, timeout)
+
+    try:
+        monkeypatch.setattr(threading.Event, "wait", wait_until_window)
+        assert s.call(lambda c: marker.append(1) or "done", timeout=0.1) == "done"
+        monkeypatch.undo()
+        assert hook.fired and kills == [] and s._b is b
+        assert s.status()["closed_reason"] is None
+    finally:
+        monkeypatch.undo()
+        s.shutdown()
+
+
+def test_kill_process_tree_guards(tmp_path):
+    sent = []
+
+    def kill(p, sig):
+        sent.append(p)
+    assert ks.kill_process_tree(1, proc_root=str(tmp_path), kill=kill) == []
+    assert ks.kill_process_tree(0, proc_root=str(tmp_path), kill=kill) == []
+    assert ks.kill_process_tree(ks.os.getpid(), proc_root=str(tmp_path), kill=kill) == []
+    d = tmp_path / "500"
+    d.mkdir()
+    (d / "stat").write_text("500 (bash) S 1 1 1 0", encoding="utf-8")
+    (d / "cmdline").write_bytes(b"/bin/bash\x00")
+    assert ks.kill_process_tree(500, proc_root=str(tmp_path), kill=kill) == []  # pid が使い回された別物
+    assert ks.kill_process_tree(600, proc_root=str(tmp_path), kill=kill) == []  # もう無い
+    (d / "cmdline").write_bytes(b"/usr/lib/firefox/firefox\x00-headless\x00")
+    assert ks.kill_process_tree(500, proc_root=str(tmp_path), kill=kill) == [500]
+    assert sent == [500]
+
+
+def test_abandon_without_driver_pid_is_logged():
+    gate, clock, logs = threading.Event(), Clock(), []
+    s = make_live(clock=clock)
+    s._log = logs.append
+    try:
+        _stick_in_heartbeat(s, clock, gate)
+        t, box = call_in_thread(s, lambda c: c.read(lambda _: "x"), 0.3)
+        t.join(5)
+        assert _reason_of(box) == "call_timeout"
+        assert any("pid が分からない" in m for m in logs)
+    finally:
+        gate.set()
+        s.shutdown()
+
+
+def test_counters_increment_under_lock():
+    s = make()
+    s.read(lambda c: 1)
+    s.relogin()
+    s._set(_inc=("heartbeat_failures",), last_error="x")
+    st = s.status()
+    assert st["logins"] == 2 and st["relogins"] == 1 and st["heartbeat_failures"] == 1

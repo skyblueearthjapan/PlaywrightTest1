@@ -113,7 +113,8 @@ from commands import auto_apply as aa
 from lib import kaipoke_actual as ka
 from lib import kaipoke_popup as kp
 from lib.diff_engine import load_correction_sheet
-from lib.kaipoke_session import APPLY_ENGINE_OPS, DEFAULT_ENGINE, _reason, get_session, load_engine_config
+from lib.kaipoke_session import (APPLY_ENGINE_OPS, DEFAULT_ENGINE, WRITE_UNKNOWN_MSG, _reason, get_session,
+                                 load_engine_config)
 from lib.stop_signal import is_stop_requested
 
 POPUP = ka.POPUP
@@ -1136,8 +1137,8 @@ def _step(job, fn):
     except Exception as e:  # noqa: BLE001
         job.user_wrote = getattr(job, "user_wrote", False) or job.t.write_sent
         reason = ka._summary(e) if isinstance(e, kp.PopupStop) else _reason(e)
-        if reason == "call_timeout":
-            return _out("unknown", message=reason), "timeout"
+        if reason == "call_timeout":  # 理由のコードは変えず、人が読む文を添える
+            return _out("unknown", message=f"{reason}: {WRITE_UNKNOWN_MSG}"), "timeout"
         if job.t.write_sent:
             job.t.unknown_by_exception = True
             return _out("unknown", message=reason), "unknown"

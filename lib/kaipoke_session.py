@@ -54,9 +54,14 @@ CALL_TIMEOUT_SEC = 600            # 1 件の仕事を待つ上限（ログイン
 HEARTBEAT_MAX_FAILURES = 2       # 通信の失敗がこの回数続いたら閉じる（次の仕事でブラウザから立ち上げ直す）
 NIGHT_CLOSE_HOURS_JST = (23, 5)   # この間（23:00〜翌 5:00 JST）は、ジョブが無ければ閉じる
 JST = _dt.timezone(_dt.timedelta(hours=9))
-CALL_TIMEOUT_MSG = "ブラウザーが応答しないため、立ち上げ直します"
+# 時間切れの仕事が書き込みだったかは接続では分からないので、どの時間切れにも添える
+WRITE_UNKNOWN_MSG = "カイポケに途中まで書いた可能性があります。画面で確かめてください。"
+CALL_TIMEOUT_MSG = "ブラウザーが応答しないため、立ち上げ直します。書き込みの途中だったときは、" + WRITE_UNKNOWN_MSG
 ABANDONED_MSG = "前のブラウザーが応答しなかったため、この仕事は動かしていません。もう一度お試しください"
 BUSY_TIMEOUT_MAX = 2              # 生きているブラウザで仕事が止まったまま、時間切れがこの回数続いたら見捨てる
+# 1 回目の時間切れの後は connector_busy() が真で API が 409 を返し、2 回目の時間切れが来ない。そこで 1 回目に
+# 見張りを置き、同じ仕事がこの時間（既定はその call の待ち時間）の後も動いていたら見捨てる
+KILL_CMDLINE_MARKS = (b"playwright", b"node", b"firefox", b"chrom")  # 止める前に確かめる（pid の使い回しで別物を止めない）
 
 # 段階 4（予定の反映 /api/apply）は行の種類ごとに旗を分ける（lib/kaipoke_apply.py）。段階 6 で 2 名訪問の行と
 # 請求区分の変更の旗を足した。12/5 に残りの RPA の旗（2 人目を足す・外す、2 名訪問の追加・日の変更・区分の変更、
@@ -168,7 +173,19 @@ def kill_process_tree(pid: int, *, proc_root: str = "/proc", kill=os.kill) -> li
     止まったスレッドが戻るまで、ドライバー（node）と Firefox がメモリを持ち続けるので、ここで止める。
     子・孫は /proc の stat の親の pid でたどる（psutil は使わない。/proc が無いときは pid だけ止める）。
     プロセスグループでは止めない（同じグループに API サーバーがいる）。
+    pid が 1 以下・自分のプロセスのときは止めない。/proc があるときは、pid の cmdline が Playwright・node・
+    Firefox・Chromium のものかを確かめてから止める（無い・違うときは止めない。/proc の無い OS では pid だけ）。
     """
+    if not isinstance(pid, int) or pid <= 1 or pid == os.getpid():
+        return []
+    if os.path.isdir(proc_root):
+        try:
+            with open(os.path.join(proc_root, str(pid), "cmdline"), "rb") as f:
+                cmdline = f.read().lower()
+        except OSError:
+            return []  # もう無い
+        if not any(m in cmdline for m in KILL_CMDLINE_MARKS):
+            return []  # pid が別のプロセスに使い回された
     children = {}
     try:
         names = os.listdir(proc_root)
@@ -195,6 +212,8 @@ def kill_process_tree(pid: int, *, proc_root: str = "/proc", kill=os.kill) -> li
     sig = getattr(signal, "SIGKILL", signal.SIGTERM)
     killed = []
     for p in order:  # 親（ドライバー）から止める。子の pid は先に集めてある
+        if p <= 1 or p == os.getpid():
+            continue
         try:
             kill(p, sig)
             killed.append(p)
@@ -214,7 +233,7 @@ def _iso(ts):
 class _PlaywrightBrowser:
     """専用のスレッドの中でだけ作り・使い・閉じる"""
 
-    def __init__(self):
+    def __init__(self, on_driver_pid=None):
         from playwright.sync_api import sync_playwright
         self.disconnected = False
         self._closing = False
@@ -225,6 +244,9 @@ class _PlaywrightBrowser:
         self.driver_pid = None
         with contextlib.suppress(Exception):
             self.driver_pid = int(cm._connection._transport._proc.pid)
+        if on_driver_pid is not None and self.driver_pid is not None:
+            # 立ち上げの途中（launch）で止まっても、接続がこの pid を止められるように先に知らせる
+            on_driver_pid(self.driver_pid)
         try:
             self.browser = self._pw.firefox.launch(headless=True)
             self.browser.on("disconnected", self._on_disconnected)
@@ -241,7 +263,11 @@ class _PlaywrightBrowser:
                 self.on_lost()
 
     def is_alive(self) -> bool:
-        """手元の印だけを見る（通信しない）。落ちたブラウザに問い合わせると、返りが来ずに止まることがある"""
+        """手元の印だけを見る（通信しない）。落ちたブラウザに問い合わせると、返りが来ずに止まることがある。
+
+        時間切れのときは、呼んだ側のスレッドからも読むだけで呼ぶ（_on_call_timeout）。is_connected・is_closed は
+        手元の印を返すだけで通信しないので、作ったスレッドの外からでも止まらない。失敗は「落ちている」とみなす
+        """
         try:
             return (not self.disconnected and self.browser.is_connected()
                     and not self.page.is_closed())
@@ -293,8 +319,12 @@ class KaipokeSession:
         self._orphans = {}             # 世代 → 見捨てたスレッドのブラウザ（そのスレッドが戻ったら自分で閉じる）
         self._close_after_job = False  # 時間切れの仕事が終わったら閉じる
         self._busy_timeouts = 0        # 生きているブラウザで仕事が動いたままの時間切れが続いた回数
+        self._job_seq = 0              # 始めた仕事の通し番号（見張りが「同じ仕事がまだ動いているか」を見る）
+        self._watchdog = None          # 1 回目の時間切れで置く見張り（threading.Timer）
+        self._pending_pid = None       # 立ち上げ中のブラウザのドライバーの pid（_b に入るまで。止まったら止める）
         self._hb_streak = 0            # 合図の通信の失敗が続いた回数
-        # 専用のスレッドだけが使う（書くのは _state_lock の中）
+        # ブラウザを使う（ページ・通信）のは専用のスレッドだけ。書くのは _state_lock の中。
+        # 時間切れのときは呼んだ側のスレッドも _state_lock の中で読み、生きているかの手元の印だけを見る
         self._b = None
         self._account = None
         self.staff_schedule_url = ""
@@ -330,7 +360,7 @@ class KaipokeSession:
                 if not finished:
                     box["cancelled"] = True  # まだ始まっていなければ飛ばさせる
             if not finished:
-                self._on_call_timeout()
+                self._on_call_timeout(timeout)
                 raise ConnectorError("call_timeout", f"{timeout}s・{CALL_TIMEOUT_MSG}")
         if "error" in box:
             raise box["error"]
@@ -347,16 +377,16 @@ class KaipokeSession:
             with self._state_lock:
                 self._jobs -= 1
 
-    def _on_call_timeout(self):
+    def _on_call_timeout(self, timeout: float = CALL_TIMEOUT_SEC):
         """時間切れのあと、次の仕事が立ち上げ直せるようにする（12/10：落ちたブラウザへの合図で止まり、朝の CSV が 3 回待ち切れた）。
 
-        - 仕事が動いていて、ブラウザも生きている：1 回目は止めない（終わるまで connector_busy() が真で、
-          次のジョブ（RPA を含む）を 409 にする）。終わったらブラウザを閉じる。
-          時間切れが BUSY_TIMEOUT_MAX 回続いたら、止まったとみなして下と同じく見捨てる。
+        - 仕事が動いていて、ブラウザも生きている（または立ち上げ中）：1 回目は止めない（終わるまで connector_busy() が
+          真で、次のジョブ（RPA を含む）を 409 にする）。終わったらブラウザを閉じる。409 の間は次の call が来ないので、
+          見張りを置き、同じ仕事が timeout の後も動いていたら、止まったとみなして下と同じく見捨てる。
+          時間切れが BUSY_TIMEOUT_MAX 回続いたとき（409 を見ない呼び手）も見捨てる。
         - 仕事が動いていない（合図などで止まっている）か、ブラウザが落ちている：そのスレッドを見捨て、
           ドライバーとブラウザを OS の側から止め、次の仕事は新しいスレッドとブラウザで動かす。
         """
-        orphan = None
         with self._start_lock, self._state_lock:
             abandon = True
             if self._busy and (self._b is None or self._alive(self._b)):
@@ -365,46 +395,89 @@ class KaipokeSession:
                 if self._busy_timeouts < BUSY_TIMEOUT_MAX:
                     self._close_after_job = True
                     abandon = False
-            if abandon:
-                old_gen = self._gen
-                self._gen += 1
-                orphan = self._b
-                if orphan is not None:
-                    self._orphans[old_gen] = orphan
-                self._b = None
-                self._account = None
-                self._busy = False
-                self._close_after_job = False
-                self._busy_timeouts = 0
-                self._hb_streak = 0
-                old_q, self._q = self._q, queue.Queue()
-                moved = 0
-                with contextlib.suppress(queue.Empty):
-                    while True:  # 待っている仕事は新しいスレッドへ移す
-                        item = old_q.get_nowait()
-                        if item is not None:
-                            self._q.put(item)
-                            moved += 1
-                self._thread = None
-                if moved:  # 移した仕事を動かすスレッドを立てる（次の call を待たない）
-                    self._ensure_thread_locked()
-                self._st.update(logged_in=False, closed_reason="call_timeout", last_error="call_timeout")
-        if orphan is not None:
-            self._kill_browser(orphan)
+                    if self._watchdog is None:
+                        self._watchdog = threading.Timer(timeout, self._on_watchdog, args=(self._gen, self._job_seq))
+                        self._watchdog.daemon = True
+                        self._watchdog.start()
+            victims = self._abandon_locked("call_timeout") if abandon else []
+        self._kill_victims(victims)
         self._log(f"接続: {CALL_TIMEOUT_MSG}" + ("" if abandon else "（いまの仕事が終わってから）"))
+
+    def _on_watchdog(self, gen, seq):
+        """1 回目の時間切れの見張り：同じ世代の同じ仕事がまだ動いていたら見捨てる"""
+        with self._start_lock, self._state_lock:
+            if self._gen != gen or not self._busy or self._job_seq != seq:
+                return  # 終わった・もう見捨てた
+            self._watchdog = None
+            victims = self._abandon_locked("call_timeout")
+        self._kill_victims(victims)
+        self._log(f"接続: 時間切れの仕事が終わらないので、ブラウザーを止めて立ち上げ直します（{WRITE_UNKNOWN_MSG}）")
+
+    def _abandon_locked(self, reason: str) -> list:
+        """今の専用スレッドを見捨て、次の仕事を新しいスレッドで動かす（_start_lock と _state_lock を持って呼ぶ）。
+
+        OS の側から止めるもの（ブラウザ・立ち上げ中のドライバーの pid）を返す。止めるのは錠の外で
+        """
+        old_gen = self._gen
+        self._gen += 1
+        victims = []
+        orphan = self._b
+        if orphan is not None:
+            self._orphans[old_gen] = orphan
+            victims.append(orphan)
+        if self._pending_pid is not None:
+            victims.append(self._pending_pid)
+        self._pending_pid = None
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
+        self._b = None
+        self._account = None
+        self._busy = False
+        self._close_after_job = False
+        self._busy_timeouts = 0
+        self._hb_streak = 0
+        old_q, self._q = self._q, queue.Queue()
+        moved = 0
+        with contextlib.suppress(queue.Empty):
+            while True:  # 待っている仕事は新しいスレッドへ移す
+                item = old_q.get_nowait()
+                if item is not None:
+                    self._q.put(item)
+                    moved += 1
+        self._thread = None
+        if moved:  # 移した仕事を動かすスレッドを立てる（次の call を待たない）
+            self._ensure_thread_locked()
+        self._st.update(logged_in=False, closed_reason=reason, last_error=reason)
+        return victims
+
+    def _kill_victims(self, victims):
+        for v in victims:
+            if isinstance(v, int):
+                self._kill_pid(v, "立ち上げ中のブラウザ")
+            else:
+                self._kill_browser(v)
 
     def _kill_browser(self, b):
         """見捨てたブラウザのドライバーとブラウザを OS の側から止める（Playwright の物は使わない）"""
         pid = getattr(b, "driver_pid", None)
         if not isinstance(pid, int):
+            self._log("接続: 見捨てたブラウザのドライバーの pid が分からないため、OS の側からは止めていません")
             return
+        self._kill_pid(pid, "見捨てたブラウザ")
+
+    def _kill_pid(self, pid: int, what: str):
         try:
             killed = self._kill_tree(pid)
-            self._log(f"接続: 見捨てたブラウザのプロセスを止めました（{len(killed or [])} 個）")
+            self._log(f"接続: {what}のプロセスを止めました（{len(killed or [])} 個）")
         except Exception as e:  # noqa: BLE001（止められなくても次の仕事は進める）
-            self._log(f"接続: 見捨てたブラウザのプロセスを止められませんでした（{type(e).__name__}）")
+            self._log(f"接続: {what}のプロセスを止められませんでした（{type(e).__name__}）")
 
     def shutdown(self, timeout: float = 30):
+        with self._state_lock:
+            wd, self._watchdog = self._watchdog, None
+        if wd is not None:
+            wd.cancel()
         if self._thread and self._thread.is_alive():
             self._q.put(None)
             self._thread.join(timeout)
@@ -457,6 +530,7 @@ class KaipokeSession:
                     done.set()
                     continue
                 self._busy = True
+                self._job_seq += 1
             close_after = False
             try:
                 self._check_alive()
@@ -469,7 +543,11 @@ class KaipokeSession:
                         self._busy = False
                         self._busy_timeouts = 0
                         close_after, self._close_after_job = self._close_after_job, False
-                done.set()
+                        if self._watchdog is not None:
+                            self._watchdog.cancel()
+                            self._watchdog = None
+                    # 錠の中で知らせる（call の時間切れは錠の中で done を見るので、終わった仕事を見捨てない）
+                    done.set()
             if self._stale():
                 break
             if close_after:
@@ -520,8 +598,7 @@ class KaipokeSession:
                                                 timeout=REQUEST_TIMEOUT_MS)
             status, text, url = resp.status, resp.text(), getattr(resp, "url", "")
         except Exception as e:
-            self._set(last_heartbeat=now, last_heartbeat_ok=False,
-                      heartbeat_failures=self._st["heartbeat_failures"] + 1,
+            self._set(_inc=("heartbeat_failures",), last_heartbeat=now, last_heartbeat_ok=False,
                       last_error=f"heartbeat:{type(e).__name__}")
             if is_browser_gone(e) or not self._browser_alive():
                 self._close("browser_lost")
@@ -542,8 +619,8 @@ class KaipokeSession:
                 return True
             except ValueError:
                 pass
-        self._set(last_heartbeat=now, last_heartbeat_ok=False,
-                  heartbeat_failures=self._st["heartbeat_failures"] + 1, last_error=f"heartbeat:status={status}")
+        self._set(_inc=("heartbeat_failures",), last_heartbeat=now, last_heartbeat_ok=False,
+                  last_error=f"heartbeat:status={status}")
         self._close("heartbeat_session_lost")
         return False
 
@@ -601,6 +678,15 @@ class KaipokeSession:
             self._st.update(logged_in=False, closed_reason="browser_disconnected", last_error="browser_disconnected")
         self._log("接続: ブラウザが落ちました。次の仕事で立ち上げ直します")
 
+    def _on_driver_pid(self, pid):
+        """ブラウザの立ち上げ中に、ドライバーの pid を受け取る（立ち上げで止まって見捨てたときに止めるため）"""
+        with self._state_lock:
+            stale = self._stale()
+            if not stale:
+                self._pending_pid = pid
+        if stale:  # 立ち上げの途中で見捨てられた：作りかけのブラウザをすぐ止める
+            self._kill_pid(pid, "見捨てた後に立ち上がったブラウザ")
+
     def ensure_login(self):
         """ログインしていなければログインする。アカウントが変わっていれば捨ててログインし直す。"""
         fp = account_fingerprint()
@@ -613,7 +699,7 @@ class KaipokeSession:
         self._login(fp)
 
     def relogin(self):
-        self._set(relogins=self._st["relogins"] + 1)
+        self._set(_inc=("relogins",))
         self._login(account_fingerprint())
 
     def _login(self, fp: str):
@@ -622,11 +708,12 @@ class KaipokeSession:
         self._check_alive()
         b = self._current()
         if b is None:
-            nb = self._browser_factory()
+            nb = self._browser_factory(on_driver_pid=self._on_driver_pid)
             with self._state_lock:
                 installed = not self._stale()
                 if installed:
                     self._b = nb
+                    self._pending_pid = None
             if not installed:  # 作っている間に見捨てられた：共有の欄に置かず、自分で閉じる
                 with contextlib.suppress(Exception):
                     nb.close()
@@ -653,7 +740,7 @@ class KaipokeSession:
         if not self._assign(**attrs):
             raise self._abandoned()
         self._set(logged_in=True, since=now, last_ok=now, last_heartbeat=None, last_heartbeat_ok=None,
-                  last_login_sec=round(now - t0, 1), logins=self._st["logins"] + 1, closed_reason=None)
+                  last_login_sec=round(now - t0, 1), closed_reason=None, _inc=("logins",))
         self._log(f"接続: ログインしました（{now - t0:.1f}s）")
 
     def read(self, fn):
@@ -700,10 +787,13 @@ class KaipokeSession:
                 setattr(self, k, v)
             return True
 
-    def _set(self, **kw):
+    def _set(self, _inc=(), **kw):
+        """状態を書く。_inc の欄は錠の中で 1 足す（ほかのスレッドの書き込みと取り合わない）"""
         with self._state_lock:
             if self._stale():
                 return
+            for k in _inc:
+                self._st[k] = (self._st.get(k) or 0) + 1
             self._st.update(kw)
 
 

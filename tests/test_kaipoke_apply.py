@@ -540,6 +540,8 @@ def test_call_timeout_is_unknown_and_stops(tmp_path):
     res, rpa, _ = run(tmp_path, kpk, [staff_edit(), staff_edit(user_name="山田太郎", business_type="介護保険")],
                       session=Slow(FakeConn(kpk)))
     assert (res["details"][0]["status"], res["details"][0]["reason"]) == ("error", "register_failed")
+    # 理由のコードは変えず、途中まで書いたかもしれないことを人が読む文で添える
+    assert f"call_timeout: {ks.WRITE_UNKNOWN_MSG}" in res["details"][0]["message"]
     # 時間切れは接続がまだ書いているかもしれないので、RPA の分も送らない
     assert res["details"][1]["reason"] == "not_attempted_page_broken" and not rpa.calls
 
